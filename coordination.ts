@@ -1496,6 +1496,7 @@ export async function runPiAgent(
     ], { timeout: 120 });
   }
   const worktree = gitOps.createDetachedWorktree(worktreeRef);
+  let agentSucceeded = false;
   linkNodeModulesIntoWorktree(repoPath, worktree.path);
   const server = new CoordinationServer(
     "127.0.0.1",
@@ -1652,6 +1653,7 @@ export async function runPiAgent(
     };
     const resultStatus = typeof result.result?.["status"] === "string" ? result.result["status"] : null;
     const success = result.returncode === 0 && resultStatus === "success";
+    agentSucceeded = success;
     const completedAt = new Date();
     const duration = (completedAt.getTime() - startedAt) / 1000;
     const resultSummary =
@@ -1698,7 +1700,15 @@ export async function runPiAgent(
     return result;
   } finally {
     await server.stop();
-    worktree.cleanup();
+    const targetBranch =
+      typeof workItem.head_branch === "string" && workItem.head_branch.trim().length > 0
+        ? workItem.head_branch.trim()
+        : undefined;
+    worktree.finalize({
+      policy: agentSucceeded && targetBranch ? "push_or_drop" : "drop",
+      targetBranch,
+      reason: agentSucceeded ? "agent_completed" : "agent_failed_or_aborted",
+    });
   }
     },
   );

@@ -1128,6 +1128,21 @@ export class RepoMonitor {
     if (event === "git.worktree.created") {
       this.current_action = "Agent worktree created";
       this.logs.append(`Worktree: ${toStr(data["path"])}`);
+    } else if (event === "git.worktree.changes_pushed") {
+      const meta = asRecord(data["metadata"]);
+      this.logs.append(
+        `Worktree hook pushed ${toNum(meta["commits"])} commit(s) to ${toStr(meta["target_branch"], "PR branch")}`,
+      );
+    } else if (event === "git.worktree.changes_dropped") {
+      const meta = asRecord(data["metadata"]);
+      const dirty = asArray(meta["dirty_files"]).length;
+      const commits = toNum(meta["unpushed_commits"]);
+      this.logs.append(
+        `Worktree hook dropped uncommitted/unpushed changes (dirty=${dirty}, unpushed_commits=${commits})`,
+      );
+    } else if (event === "git.worktree.pruned") {
+      const meta = asRecord(data["metadata"]);
+      this.logs.append(`Pruned ${toNum(meta["count"])} stale agent worktree(s)`);
     } else if (event === "git.worktree.removed") {
       this.logs.append("Worktree cleaned up");
     } else if (event === "git.worktree.remove_failed") {
