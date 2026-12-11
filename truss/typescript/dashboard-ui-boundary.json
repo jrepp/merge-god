@@ -1,0 +1,9 @@
+{
+  "files": [
+    "packages/dashboard-ui/src/**/*.{ts,tsx}"
+  ],
+  "except": [],
+  "module": "node:http",
+  "name": "createServer",
+  "reason": "The React dashboard frontend must communicate with the backend exclusively through /api/* REST and SSE endpoints."
+}

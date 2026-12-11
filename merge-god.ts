@@ -100,21 +100,27 @@ interface GlobalArgs {
 }
 
 function cmdDashboard(g: GlobalArgs): number {
-  logText("Starting merge-god dashboard...");
+  logText("Starting merge-god web dashboard...");
   const configPath = resolvePath(g.config, "config.yaml");
   const args = ["dashboard.ts", configPath];
   const parsed = parseArgs({
     args: g.rest,
     options: {
-      "non-interactive": { type: "boolean", default: false },
       "log-file": { type: "string" },
-      screen: { type: "string" },
+      "db-path": { type: "string" },
+      host: { type: "string" },
+      port: { type: "string" },
+      workers: { type: "string" },
+      open: { type: "boolean", default: false },
     },
     allowPositionals: true,
   });
-  if (parsed.values["non-interactive"]) args.push("--non-interactive");
   if (parsed.values["log-file"]) args.push("--log-file", parsed.values["log-file"]);
-  if (parsed.values.screen) args.push("--screen", parsed.values.screen);
+  if (parsed.values["db-path"] ?? g.db) args.push("--db-path", (parsed.values["db-path"] ?? g.db)!);
+  if (parsed.values.host) args.push("--host", parsed.values.host);
+  if (parsed.values.port) args.push("--port", parsed.values.port);
+  if (parsed.values.workers) args.push("--workers", parsed.values.workers);
+  if (parsed.values.open) args.push("--open");
   if (g.dryRun) args.push("--dry-run");
   try {
     return runChild(args[0]!, args.slice(1));
@@ -522,7 +528,7 @@ function cmdStatus(g: GlobalArgs): number {
   }
 
   const scripts: [string, string][] = [
-    ["dashboard.ts", "TUI Dashboard"],
+    ["dashboard.ts", "Web Dashboard"],
     ["run_agent_from_db.ts", "Agent Runner"],
     ["sync_pr_context.ts", "PR Sync"],
   ];
@@ -569,7 +575,7 @@ const COMMANDS: ReadonlyArray<readonly [string, string, CommandHandler]> = [
   ["pr", "Sync and process one pull request", (g) => cmdPrWorkflow(g, "pr")],
   ["resume", "Resume interrupted pull-request work", (g) => cmdPrWorkflow(g, "resume")],
   ["new-pr", "Prepare a branch or worktree and open a tagged draft PR", cmdNewPr],
-  ["dashboard", "Run the World HUD TUI dashboard", cmdDashboard],
+  ["dashboard", "Run the real-time web dashboard", cmdDashboard],
   ["duplicates", "Analyze duplicate pull requests", cmdDuplicates],
   ["run", "Run the configured repository queue", cmdPrLoop],
   ["workers", "Run the striped multi-repo worker pool", cmdWorkers],

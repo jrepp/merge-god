@@ -9,7 +9,8 @@ merge-god is an automated PR-processing system: it loops over open PRs and uses
 the pi coding agent (driven through the bundled `merge-god` pi extension + a
 coordination API) to resolve conflicts, respond to reviews, fix CI, and merge.
 The PR-processing path uses the Claude Agent SDK directly. The user drives it
-with GitHub labels. A TUI dashboard (`dashboard.ts`) monitors many repos at once.
+with GitHub labels. A real-time web dashboard (`dashboard.ts`, `dashboard_server.ts`,
+and `packages/dashboard-ui/`) monitors many repos at once over Server-Sent Events (SSE).
 
 **The application is written in TypeScript** (Node.js, ESM). It was ported from
 Python; no application `.py` sources remain. GitHub integration lives in the
@@ -32,7 +33,11 @@ docs-cms/            Design knowledge base: PRDs, ADRs, RFCs, and memos used for
 package.json         Node project + deps + scripts (typecheck/test/ci/dashboard/...)
 tsconfig.json        TypeScript config (strict, noUncheckedIndexedAccess, Bundler)
 
-dashboard.ts         USER ENTRYPOINT — TUI dashboard (ANSI live-render), reads config.yaml
+dashboard.ts         USER ENTRYPOINT — Real-time web dashboard CLI, reads config.yaml
+dashboard_runtime.ts Headless DashboardController + RepoMonitor orchestration (optional worker-pool striping)
+dashboard_projections.ts Pure JSON snapshot & fleet rollup projections for SSE/REST
+dashboard_server.ts  Loopback HTTP + SSE server serving /api/* and packages/dashboard-ui/dist/
+packages/dashboard-ui/ React + Vite + Tailwind real-time web UX workspace package
 pr-loop.ts           per-repo processing loop (the main orchestration; defines gather_pr_context)
 merge-god.ts         unified CLI dispatcher (dashboard | scan | agent | validate | test | status)
 coordination.ts      merge-god coordination API + runPiAgent (bridges merge-god to the pi agent

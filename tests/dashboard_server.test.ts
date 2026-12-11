@@ -1,0 +1,236 @@
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+import { DashboardController, processFailureReason } from "../dashboard_runtime";
+import { startDashboardServer } from "../dashboard_server";
+import { parseDashboardCliArgs } from "../dashboard";
+import type { DashboardSnapshot } from "../dashboard_projections";
+
+function makeTempConfig(): { dir: string; configPath: string; repoDir: string; scriptPath: string } {
+  const dir = mkdtempSync(path.join(tmpdir(), "mg-web-dash-"));
+  const repoDir = path.join(dir, "sample-repo");
+  mkdirSync(path.join(repoDir, ".git"), { recursive: true });
+  const scriptPath = path.join(dir, "fake-pr-loop.ts");
+  writeFileSync(scriptPath, "console.log(JSON.stringify({ event: 'startup', data: {} }));\n");
+  const configPath = path.join(dir, "config.yaml");
+  writeFileSync(
+    configPath,
+    `repos:\n  - name: sample-repo\n    path: ${repoDir}\n    enabled: true\n`,
+  );
+  return { dir, configPath, repoDir, scriptPath };
+}
+
+describe("dashboard runtime + HTTP/SSE server", () => {
+  test("parseDashboardCliArgs parses web dashboard flags", () => {
+    const args = parseDashboardCliArgs([
+      "my-config.yaml",
+      "--host",
+      "0.0.0.0",
+      "--port",
+      "8080",
+      "--workers",
+      "4",
+      "--open",
+      "--dry-run",
+    ]);
+    assert.equal(args.config, "my-config.yaml");
+    assert.equal(args.host, "0.0.0.0");
+    assert.equal(args.port, 8080);
+    assert.equal(args.workers, 4);
+    assert.equal(args.open, true);
+    assert.equal(args.dryRun, true);
+  });
+
+  test("parseDashboardCliArgs rejects invalid port or workers", () => {
+    assert.throws(() => parseDashboardCliArgs(["--port", "99999"]), /Invalid --port/);
+    assert.throws(() => parseDashboardCliArgs(["--workers", "0"]), /Invalid --workers/);
+  });
+
+  test("processFailureReason formats exit codes and details", () => {
+    assert.equal(processFailureReason({ returncode: 1, stderr: "boom" }), "pi exited 1: boom");
+    assert.equal(processFailureReason({ returncode: 2 }), "pi exited 2");
+    assert.equal(processFailureReason({ reason: "merge conflict" }), "merge conflict");
+  });
+
+  test("RepoMonitor processes lifecycle events and exposes them over HTTP + SSE", async () => {
+    const { dir, configPath, scriptPath } = makeTempConfig();
+    const uiDir = path.join(dir, "ui-dist");
+    mkdirSync(uiDir, { recursive: true });
+    writeFileSync(path.join(uiDir, "index.html"), "<!doctype html><html><body>dashboard-ui</body></html>");
+
+    const controller = new DashboardController({
+      configPath,
+      scriptPath,
+      dryRun: false,
+    });
+    const loaded = controller.loadConfig();
+    assert.equal(loaded.ok, true);
+    assert.equal(controller.monitors.length, 1);
+
+    const dry = controller.performDryRun();
+    assert.equal(dry.ok, true);
+    assert.equal(dry.results[0]?.valid, true);
+
+    const server = await startDashboardServer({
+      controller,
+      host: "127.0.0.1",
+      port: 0,
+      uiDistDir: uiDir,
+      keepaliveMs: 60_000,
+    });
+
+    try {
+      // Health check
+      const healthRes = await fetch(`${server.url}/api/healthz`);
+      assert.equal(healthRes.status, 200);
+      const health = (await healthRes.json()) as { ok: boolean; service: string };
+      assert.equal(health.ok, true);
+      assert.equal(health.service, "merge-god-dashboard");
+
+      // Static SPA serving
+      const indexRes = await fetch(`${server.url}/`);
+      assert.equal(indexRes.status, 200);
+      assert.match(await indexRes.text(), /dashboard-ui/);
+
+      // Origin guard on POST
+      const forbiddenRes = await fetch(`${server.url}/api/refresh`, {
+        method: "POST",
+        headers: { Origin: "https://evil.example" },
+      });
+      assert.equal(forbiddenRes.status, 403);
+
+      // Connect to SSE stream and verify real-time push
+      const abort = new AbortController();
+      const sseRes = await fetch(`${server.url}/api/events`, { signal: abort.signal });
+      assert.equal(sseRes.status, 200);
+      assert.match(sseRes.headers.get("content-type") ?? "", /text\/event-stream/);
+      const reader = sseRes.body!.getReader();
+      const decoder = new TextDecoder();
+
+      const readEvent = async (): Promise<DashboardSnapshot> => {
+        let buffer = "";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) throw new Error("SSE stream closed unexpectedly");
+          buffer += decoder.decode(value, { stream: true });
+          const idx = buffer.indexOf("data: ");
+          if (idx >= 0) {
+            const lineEnd = buffer.indexOf("\n", idx);
+            if (lineEnd > idx) {
+              return JSON.parse(buffer.slice(idx + 6, lineEnd)) as DashboardSnapshot;
+            }
+          }
+        }
+      };
+
+      const initial = await readEvent();
+      assert.equal(initial.repos.length, 1);
+      assert.equal(initial.repos[0]?.status, "idle");
+
+      // Drive RepoMonitor through real events
+      const monitor = controller.getMonitor("sample-repo")!;
+      monitor.processEvent({ event: "startup", data: {} });
+      monitor.processEvent({
+        event: "iteration",
+        data: {
+          action: "prs_categorized",
+          number: 1,
+          for_review: 1,
+          for_landing: 0,
+          untagged: 0,
+          pr_details: {
+            for_review: [{ number: 12, title: "Port dashboard", head_branch: "feat/web", base_branch: "main" }],
+            for_landing: [],
+            untagged: [],
+          },
+        },
+      });
+      monitor.processEvent({
+        event: "process_pr",
+        data: { action: "start", pr_number: 12, title: "Port dashboard", mode: "for-review", head_branch: "feat/web", base_branch: "main" },
+      });
+      monitor.processEvent({
+        event: "process_pr",
+        data: { action: "agent_processing", phase: "3", phase_name: "Running agent" },
+      });
+      monitor.processEvent({
+        event: "agent_observation",
+        data: {
+          timestamp: new Date().toISOString(),
+          level: "info",
+          category: "analysis",
+          summary: "Inspecting diffs",
+          detail: "Checking changed files",
+          needs: [],
+          signal_refs: ["s1"],
+          grounding_refs: ["g1"],
+          confidence: 0.9,
+          suggested_next: "run tests",
+        },
+      });
+      monitor.processEvent({
+        event: "request_confirmation",
+        data: {
+          action_type: "merge_pr",
+          description: "Merge PR #12",
+          pr_number: 12,
+          details: { branch: "feat/web" },
+        },
+      });
+
+      // Immediate SSE push on confirmation
+      const pushed = await readEvent();
+      assert.equal(pushed.pending_confirmations.length, 1);
+      assert.equal(pushed.pending_confirmations[0]?.action_type, "merge_pr");
+      assert.equal(pushed.repos[0]?.agent_running, true);
+      assert.equal(pushed.repos[0]?.agent_observations.length, 1);
+
+      // Confirm via REST API
+      const confirmRes = await fetch(`${server.url}/api/repos/sample-repo/confirm`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ approved: true }),
+      });
+      assert.equal(confirmRes.status, 200);
+
+      // Invalid confirmation body returns 400
+      const badConfirmRes = await fetch(`${server.url}/api/repos/sample-repo/confirm`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ approved: "yes" }),
+      });
+      assert.equal(badConfirmRes.status, 400);
+
+      // Unknown repo returns 404
+      const missingRes = await fetch(`${server.url}/api/repos/does-not-exist`);
+      assert.equal(missingRes.status, 404);
+
+      // Complete PR and verify single-repo endpoint
+      monitor.processEvent({
+        event: "process_pr",
+        data: { action: "bob_complete", returncode: 0, stdout: "done", stderr: "" },
+      });
+      monitor.processEvent({
+        event: "process_pr",
+        data: { action: "complete", pr_number: 12, success: true, duration: 5.2, tasks_total: 1, tasks_completed: 1, actions_taken: 2 },
+      });
+
+      const repoRes = await fetch(`${server.url}/api/repos/sample-repo`);
+      assert.equal(repoRes.status, 200);
+      const repoJson = (await repoRes.json()) as DashboardSnapshot["repos"][number];
+      assert.equal(repoJson.stats.prs_processed, 1);
+      assert.equal(repoJson.stats.successes, 1);
+      assert.equal(repoJson.agent_history.length, 1);
+      assert.equal(repoJson.pending_confirmation, null);
+
+      abort.abort();
+    } finally {
+      controller.stopAll();
+      await server.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
