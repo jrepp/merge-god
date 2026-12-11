@@ -266,6 +266,29 @@ function createAgentObservationObserver(): (observation: AgentObservation) => vo
  * Returns true if approved, false if declined, errored, or timed out.
  */
 export type ConfirmationOutcome = "approved" | "declined" | "timed_out";
+export type ApprovalPolicy = "all" | "landing_only" | "none";
+
+/**
+ * Determine whether interactive confirmation is required for a PR/issue mode.
+ *
+ * - `all` (default): require operator decree for all modes when interactive.
+ * - `landing_only`: auto-approve `for-review` analysis/remediation; require
+ *   operator decree only for `for-landing` merges.
+ * - `none`: never pause for operator decrees.
+ */
+export function shouldRequireConfirmation(
+  mode: string,
+  interactive: boolean,
+  policy: ApprovalPolicy | string | null | undefined = process.env["MERGE_GOD_APPROVAL_POLICY"],
+): boolean {
+  if (!interactive) return false;
+  const normalized = (policy ?? "all").trim().toLowerCase();
+  if (normalized === "none") return false;
+  if (normalized === "landing_only") {
+    return mode === "for-landing";
+  }
+  return true;
+}
 
 /**
  * Request interactive confirmation from the dashboard / operator via stdin.
@@ -1846,7 +1869,7 @@ export async function processPr(
       "merge_god.url": url,
     },
     async (span) => {
-  if (interactive) {
+  if (shouldRequireConfirmation(mode, interactive)) {
     const outcome = await requestConfirmationOutcome(
       "process_pr",
       `Process PR #${prNumber}: ${title}`,

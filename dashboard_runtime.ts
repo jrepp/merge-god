@@ -271,6 +271,7 @@ export class RepoMonitor {
   readonly enabled: boolean;
   readonly watchIssues: boolean;
   readonly interactive: boolean;
+  readonly approvalPolicy: string | null;
   readonly skills: string[];
   readonly guidance: string | null;
   readonly externalCommandments: string | null;
@@ -333,6 +334,8 @@ export class RepoMonitor {
     this.enabled = opts.repoConfig["enabled"] !== false;
     this.watchIssues = Boolean(opts.repoConfig["watch_issues"]);
     this.interactive = opts.repoConfig["interactive"] !== false;
+    const policyRaw = toStr(opts.repoConfig["approval_policy"]).trim();
+    this.approvalPolicy = policyRaw.length > 0 ? policyRaw : null;
     this.skills = asArray(opts.repoConfig["skills"])
       .map((s) => toStr(s).trim())
       .filter(Boolean);
@@ -636,6 +639,9 @@ export class RepoMonitor {
     }
     if (this.commandmentsDir) {
       env["MERGE_GOD_COMMANDMENTS_DIR"] = this.commandmentsDir;
+    }
+    if (this.approvalPolicy) {
+      env["MERGE_GOD_APPROVAL_POLICY"] = this.approvalPolicy;
     }
     if (this.maxAgentMinutes !== null) {
       env["MERGE_GOD_MAX_AGENT_MINUTES"] = String(this.maxAgentMinutes);
@@ -1423,6 +1429,9 @@ export class DashboardController {
       }
       if (repoConfig["commandments_dir"] === undefined && defaultCommandmentsDir) {
         repoConfig["commandments_dir"] = defaultCommandmentsDir;
+      }
+      if (repoConfig["approval_policy"] === undefined && typeof cfg["approval_policy"] === "string") {
+        repoConfig["approval_policy"] = cfg["approval_policy"];
       }
       if (repoConfig["max_agent_minutes"] === undefined && typeof cfg["max_agent_minutes"] === "number") {
         repoConfig["max_agent_minutes"] = cfg["max_agent_minutes"];
