@@ -12,6 +12,7 @@ interface RepoDetailViewProps {
   onRefreshRepo: (name: string) => Promise<void>;
   onStartRepo: (name: string) => Promise<void>;
   onStopRepo: (name: string) => Promise<void>;
+  onRestartRepo?: (name: string) => Promise<void>;
 }
 
 export function RepoDetailView({
@@ -22,6 +23,7 @@ export function RepoDetailView({
   onRefreshRepo,
   onStartRepo,
   onStopRepo,
+  onRestartRepo,
 }: RepoDetailViewProps) {
   const [logFilter, setLogFilter] = useState("");
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -56,6 +58,16 @@ export function RepoDetailView({
   const forReview = activeRepo.pr_queue.for_review.filter((p) => p.number !== processingNum);
   const forLanding = activeRepo.pr_queue.for_landing.filter((p) => p.number !== processingNum);
   const untagged = activeRepo.pr_queue.untagged;
+  const allOpenPrs = [
+    ...activeRepo.pr_queue.for_review,
+    ...activeRepo.pr_queue.for_landing,
+    ...activeRepo.pr_queue.untagged,
+  ];
+  const totalOutstanding = allOpenPrs.length;
+  const ciFailingPrs = allOpenPrs.filter((p) => p.ci_failing).length;
+  const blockedPrs = allOpenPrs.filter((p) => p.state_label === "merge:blocked").length;
+  const readyPrs = allOpenPrs.filter((p) => p.state_label === "merge:ready").length;
+  const activeCount = activeRepo.processing_pr ? 1 : 0;
 
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -65,6 +77,7 @@ export function RepoDetailView({
           {repos.map((repo) => {
             const selected = repo.name === activeRepo.name;
             const queued = repo.pr_queue.for_review.length + repo.pr_queue.for_landing.length;
+            const totalPrs = queued + repo.pr_queue.untagged.length;
             return (
               <li key={repo.name}>
                 <button
@@ -79,7 +92,7 @@ export function RepoDetailView({
                   <div className="min-w-0">
                     <div className="truncate font-mono font-medium">{repo.name}</div>
                     <div className="text-xs text-[var(--color-text-subtle)]">
-                      {queued > 0 ? `${queued} queued` : repo.status_key}
+                      {totalPrs} PRs{queued > 0 ? ` · ${queued} queued` : ""}
                     </div>
                   </div>
                   <StatusBadge statusKey={repo.status_key} />
@@ -107,6 +120,16 @@ export function RepoDetailView({
               >
                 ↻ Refresh
               </button>
+              {onRestartRepo && (
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() => void runAction("restart", () => onRestartRepo(activeRepo.name))}
+                  className="sanctum-btn sanctum-btn-gold px-3 py-1.5 text-xs"
+                >
+                  {busyAction === "restart" ? "Re-firing..." : "⟳ Re-fire"}
+                </button>
+              )}
               {activeRepo.status_key === "stopped" || activeRepo.status_key === "crashed" ? (
                 <button
                   type="button"
@@ -249,6 +272,54 @@ export function RepoDetailView({
           </OrnateFrame>
         </div>
 
+        <OrnateFrame
+          title={`PR State Management (${totalOutstanding} outstanding)`}
+          subtitle="Lifecycle distribution across active processing, review/landing queues, blocked/CI states, and untagged PRs"
+        >
+          <div className="space-y-3">
+            {totalOutstanding > 0 && (
+              <div className="flex h-2.5 w-full overflow-hidden border border-[var(--color-border)] bg-[var(--color-bg)]">
+                {activeCount > 0 && (
+                  <div
+                    style={{ width: `${(activeCount / totalOutstanding) * 100}%` }}
+                    className="bg-[var(--color-primary-bright)]"
+                    title={`Active: ${activeCount}`}
+                  />
+                )}
+                {forReview.length > 0 && (
+                  <div
+                    style={{ width: `${(forReview.length / totalOutstanding) * 100}%` }}
+                    className="bg-[var(--color-primary)]"
+                    title={`for-review: ${forReview.length}`}
+                  />
+                )}
+                {forLanding.length > 0 && (
+                  <div
+                    style={{ width: `${(forLanding.length / totalOutstanding) * 100}%` }}
+                    className="bg-[var(--color-cyan)]"
+                    title={`for-landing: ${forLanding.length}`}
+                  />
+                )}
+                {untagged.length > 0 && (
+                  <div
+                    style={{ width: `${(untagged.length / totalOutstanding) * 100}%` }}
+                    className="bg-[var(--color-border)]"
+                    title={`untagged: ${untagged.length}`}
+                  />
+                )}
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-2.5 text-xs sm:grid-cols-3 lg:grid-cols-6">
+              <StatItem label="Outstanding" value={String(totalOutstanding)} />
+              <StatItem label="Active Now" value={String(activeCount)} />
+              <StatItem label="for-review" value={String(activeRepo.pr_queue.for_review.length)} />
+              <StatItem label="for-landing" value={String(activeRepo.pr_queue.for_landing.length)} />
+              <StatItem label="CI Failing" value={String(ciFailingPrs)} />
+              <StatItem label="Blocked / Ready" value={`${blockedPrs} / ${readyPrs}`} />
+            </div>
+          </div>
+        </OrnateFrame>
+
         <OrnateFrame title="Tribute Queues">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
             <QueueColumn title="for-review" accent="text-[var(--color-primary-bright)]" items={forReview} />
@@ -319,7 +390,14 @@ function QueueColumn({
           {items.map((pr) => (
             <li key={pr.number} className="border border-[var(--color-border-subtle)] bg-[var(--color-surface)] p-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-mono font-semibold text-[var(--color-primary-bright)]">#{pr.number}</span>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-mono font-semibold text-[var(--color-primary-bright)]">#{pr.number}</span>
+                  {pr.state_label && (
+                    <span className="border border-[var(--color-border)] px-1 py-0.5 font-mono text-[10px] text-[var(--color-text-muted)]">
+                      {pr.state_label}
+                    </span>
+                  )}
+                </div>
                 {pr.ci_failing ? (
                   <span className="border border-[var(--color-red)]/50 bg-[var(--color-red)]/15 px-1.5 py-0.5 font-mono text-xs text-[var(--color-red)]">
                     CI fail

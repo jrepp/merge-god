@@ -174,6 +174,7 @@ export function App() {
                 onRefreshRepo={refreshRepo}
                 onStartRepo={startRepo}
                 onStopRepo={stopRepo}
+                onRestartRepo={restartRepo}
               />
             )}
 

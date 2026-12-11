@@ -5,6 +5,7 @@ export interface PrQueueDisplayInfo {
   base_branch: string;
   ci_status: string;
   ci_failing: boolean;
+  state_label?: string | null;
 }
 
 export interface AgentInvocationSnapshot {
