@@ -39,9 +39,10 @@ import type { Forge, ForgeConfig } from "./types";
 import { ForgeError } from "./types";
 
 /** Resolve a GitHub token via `gh auth token` (best-effort; returns null on failure). */
-function ghAuthToken(): string | null {
+function ghAuthToken(host?: string): string | null {
   try {
-    const r = spawnSync("gh", ["auth", "token"], { encoding: "utf8", timeout: 5000 });
+    const args = host && host !== "github.com" ? ["auth", "token", "--hostname", host] : ["auth", "token"];
+    const r = spawnSync("gh", args, { encoding: "utf8", timeout: 5000 });
     if (r.status === 0 && r.stdout) {
       const t = r.stdout.trim();
       return t.length > 0 ? t : null;
@@ -52,11 +53,29 @@ function ghAuthToken(): string | null {
   }
 }
 
+export function resolveGitHubApiBaseUrl(host: string, explicitBaseUrl?: string): string {
+  if (explicitBaseUrl) return explicitBaseUrl.replace(/\/+$/, "");
+  const normalized = host.trim().toLowerCase();
+  if (!normalized || normalized === "github.com") return "https://api.github.com";
+  return `https://${normalized}/api/v3`;
+}
+
+export function resolveGitHubGraphqlBaseUrl(host: string, explicitBaseUrl?: string): string | undefined {
+  if (explicitBaseUrl) return explicitBaseUrl.replace(/\/+$/, "");
+  const normalized = host.trim().toLowerCase();
+  if (!normalized || normalized === "github.com") return undefined;
+  return `https://${normalized}/api`;
+}
+
 function resolveToken(config: ForgeConfig): string {
-  const t = config.token ?? process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? ghAuthToken();
+  const host = config.identity.host;
+  const isEnterprise = Boolean(host && host.toLowerCase() !== "github.com");
+  const t = isEnterprise
+    ? (config.token ?? ghAuthToken(host) ?? process.env.GH_ENTERPRISE_TOKEN ?? process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN)
+    : (config.token ?? process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? ghAuthToken(host));
   if (!t) {
     throw new ForgeError(
-      "No GitHub token: set config.token, GITHUB_TOKEN/GH_TOKEN env, or run `gh auth login`.",
+      `No GitHub token for ${host || "github.com"}: set config.token, GITHUB_TOKEN/GH_TOKEN env, or run \`gh auth login${isEnterprise ? ` --hostname ${host}` : ""}\`.`,
     );
   }
   return t;
@@ -104,7 +123,7 @@ const PR_FIELDS = `
   additions
   deletions
   changedFiles
-  commits
+  commits { totalCount }
   reviewDecision
   labels(first: 100) { nodes { name } }
   latestReviews(first: 50) { nodes { author { login } state } }
@@ -145,7 +164,7 @@ interface GraphQLPrNode {
   additions: number;
   deletions: number;
   changedFiles: number;
-  commits: number;
+  commits: { totalCount?: number } | number | null;
   reviewDecision: string | null;
   labels: { nodes: { name: string }[] | null } | null;
   latestReviews: { nodes: { author: { login: string } | null; state: string }[] | null } | null;
@@ -218,7 +237,7 @@ function mapPrNode(node: GraphQLPrNode): PullRequest {
     additions: node.additions,
     deletions: node.deletions,
     changed_files: node.changedFiles,
-    commits: node.commits,
+    commits: typeof node.commits === "number" ? node.commits : (node.commits?.totalCount ?? 0),
     has_conflicts: node.mergeable === "CONFLICTING",
   });
 }
@@ -250,15 +269,17 @@ export class GitHubForge implements Forge {
   private readonly owner: string;
   private readonly repo: string;
   private readonly octokit: Octokit;
+  private readonly graphqlBaseUrl: string | undefined;
 
   constructor(config: ForgeConfig) {
     this.identity = config.identity;
     this.owner = config.identity.owner;
     this.repo = config.identity.repo;
+    this.graphqlBaseUrl = resolveGitHubGraphqlBaseUrl(config.identity.host, config.apiBaseUrl);
     const token = resolveToken(config);
     this.octokit = new Octokit({
       auth: token,
-      baseUrl: config.apiBaseUrl ?? "https://api.github.com",
+      baseUrl: resolveGitHubApiBaseUrl(config.identity.host, config.apiBaseUrl),
       request: config.fetch ? { fetch: config.fetch } : undefined,
       throttle: {
         onRateLimit: (retryAfter: number, options: { method?: string; url?: string }) => {
@@ -550,7 +571,8 @@ export class GitHubForge implements Forge {
   /** Run a GraphQL query, rethrowing with status info on failure. */
   private async graphql<T>(query: string, variables: Record<string, unknown>): Promise<T> {
     try {
-      const res = await this.octokit.graphql(query, variables);
+      const params = this.graphqlBaseUrl ? { ...variables, baseUrl: this.graphqlBaseUrl } : variables;
+      const res = await this.octokit.graphql(query, params);
       return res as unknown as T;
     } catch (err) {
       throw wrap(err, "graphql");
