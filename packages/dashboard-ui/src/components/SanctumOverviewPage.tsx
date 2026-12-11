@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { DashboardSnapshot } from "../types";
 import type { PageId } from "../hooks/useRoute";
 import { OrnateFrame, SanctumAstrolabe } from "./SacredSigil";
+import { LabelPill } from "./LabelPill";
 
 interface SanctumOverviewPageProps {
   snapshot: DashboardSnapshot;
@@ -128,9 +129,10 @@ export function SanctumOverviewPage({ snapshot, onNavigate, onRestartRepo }: San
                       {repo.name}
                     </span>
                     {repo.processing_pr && (
-                      <span className="rounded border border-[var(--color-primary)]/40 bg-[var(--color-primary)]/10 px-1.5 py-0.5 font-mono text-[11px] text-[var(--color-primary-bright)]">
-                        PR #{repo.processing_pr.number} · {repo.processing_pr.mode}
-                      </span>
+                      <LabelPill
+                        label={repo.processing_pr.mode}
+                        text={`PR #${repo.processing_pr.number} · ${repo.processing_pr.mode}`}
+                      />
                     )}
                     {repo.agent_telemetry?.model && (
                       <span className="rounded border border-[var(--color-border)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--color-text-muted)]">

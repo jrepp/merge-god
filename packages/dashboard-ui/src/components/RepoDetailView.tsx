@@ -3,6 +3,7 @@ import type { PrQueueDisplayInfo, RepoSnapshot } from "../types";
 import { formatAge, formatElapsed } from "../lib/format";
 import { OrnateFrame } from "./SacredSigil";
 import { StatusBadge } from "./StatusBadge";
+import { LabelPill } from "./LabelPill";
 
 interface RepoDetailViewProps {
   repos: RepoSnapshot[];
@@ -168,9 +169,12 @@ export function RepoDetailView({
             title={`Active Ritual — PR #${activeRepo.processing_pr.number}`}
             subtitle={`${activeRepo.processing_pr.head_branch} → ${activeRepo.processing_pr.base_branch}`}
             right={
+            <div className="flex items-center gap-2">
+              <LabelPill label={activeRepo.processing_pr.mode} />
               <span className="font-mono text-xs text-[var(--color-primary-bright)]">
-                {activeRepo.processing_pr.mode} · {formatElapsed(activeRepo.processing_pr.started_at, nowMs)}
+                {formatElapsed(activeRepo.processing_pr.started_at, nowMs)}
               </span>
+            </div>
             }
           >
             <p className="text-sm text-[var(--color-text)]">{activeRepo.processing_pr.title}</p>
@@ -392,16 +396,10 @@ function QueueColumn({
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
                   <span className="font-mono font-semibold text-[var(--color-primary-bright)]">#{pr.number}</span>
-                  {pr.state_label && (
-                    <span className="border border-[var(--color-border)] px-1 py-0.5 font-mono text-[10px] text-[var(--color-text-muted)]">
-                      {pr.state_label}
-                    </span>
-                  )}
+                  {pr.state_label && <LabelPill label={pr.state_label} compact />}
                 </div>
                 {pr.ci_failing ? (
-                  <span className="border border-[var(--color-red)]/50 bg-[var(--color-red)]/15 px-1.5 py-0.5 font-mono text-xs text-[var(--color-red)]">
-                    CI fail
-                  </span>
+                  <LabelPill label="needs-ci" text="CI fail" compact />
                 ) : pr.ci_status ? (
                   <span className="font-mono text-xs text-[var(--color-text-subtle)]">{pr.ci_status}</span>
                 ) : null}
