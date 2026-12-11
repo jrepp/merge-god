@@ -1,152 +1,152 @@
 [
   {
     "name": "for-landing",
-    "color": "0e8a16",
+    "color": "0f766e",
     "description": "Operator intent: run basic PR processing toward merge (conflicts, reviews, CI)"
   },
   {
     "name": "for-review",
-    "color": "fbca04",
+    "color": "f5c451",
     "description": "Operator intent: landing processing plus a second quality, security, and performance review pass (higher priority than for-landing)"
   },
   {
     "name": "for-impl",
-    "color": "1d76db",
+    "color": "2563eb",
     "description": "Operator intent: implement this issue and open a linked PR (requires watch_issues)"
   },
   {
     "name": "duplicate",
-    "color": "ededed",
+    "color": "cbc5b9",
     "description": "Hold: suspected duplicate; verify patch equivalence and base containment before closing"
   },
   {
     "name": "merge:ready",
-    "color": "0e8a16",
+    "color": "0d6e6e",
     "description": "merge-god may process or embark this PR"
   },
   {
     "name": "merge:processing",
-    "color": "1d76db",
+    "color": "026aa2",
     "description": "merge-god is actively processing this PR"
   },
   {
     "name": "merge:embarked",
-    "color": "5319e7",
+    "color": "6b21a8",
     "description": "merge-god included this PR in an embark cohort"
   },
   {
     "name": "merge:blocked",
-    "color": "d93f0b",
+    "color": "c2410c",
     "description": "merge-god is blocked and needs human input or external state"
   },
   {
     "name": "merge:failed",
-    "color": "b60205",
+    "color": "be123c",
     "description": "merge-god processing failed"
   },
   {
     "name": "merge:complete",
-    "color": "0e8a16",
+    "color": "115e59",
     "description": "merge-god completed processing for this PR"
   },
   {
     "name": "remediation:observe-only",
-    "color": "6e7781",
+    "color": "57534e",
     "description": "Gather evidence only; do not run mutating remediation"
   },
   {
     "name": "remediation:validate-only",
-    "color": "0e8a16",
+    "color": "0e7490",
     "description": "Run validation and report fixes without changing the branch"
   },
   {
     "name": "remediation:mechanical-fixes",
-    "color": "fbca04",
+    "color": "f9d67a",
     "description": "Allow bounded generated, formatting, and mechanical fixes"
   },
   {
     "name": "remediation:bounded-fixes",
-    "color": "1d76db",
+    "color": "1d4ed8",
     "description": "Allow fixes that preserve the PR's retained scope"
   },
   {
     "name": "remediation:maintainer-approved",
-    "color": "5319e7",
+    "color": "7e22ce",
     "description": "Allow broader remediation after verified maintainer approval"
   },
   {
     "name": "large",
-    "color": "d4c5f9",
+    "color": "7e22ce",
     "description": "Agent annotation: broad PR with many files or substantial review surface"
   },
   {
     "name": "too-large",
-    "color": "b60205",
+    "color": "881337",
     "description": "Agent annotation: PR is too large to safely process as one landing unit"
   },
   {
     "name": "unaligned",
-    "color": "fbca04",
+    "color": "facc15",
     "description": "Agent annotation: implementation appears unaligned with design, requirements, or merge rules"
   },
   {
     "name": "needs-split",
-    "color": "d93f0b",
+    "color": "c2410c",
     "description": "Agent annotation: PR should be split into smaller or underlying PRs"
   },
   {
     "name": "needs-ci",
-    "color": "d93f0b",
+    "color": "be123c",
     "description": "Agent annotation: CI or validation failures need remediation"
   },
   {
     "name": "needs-rebase",
-    "color": "fbca04",
+    "color": "fcd34d",
     "description": "Agent annotation: PR needs to be updated from its base branch"
   },
   {
     "name": "needs-conflict-resolution",
-    "color": "d93f0b",
+    "color": "b43e0c",
     "description": "Agent annotation: PR needs merge conflict resolution"
   },
   {
     "name": "needs-review",
-    "color": "fbca04",
+    "color": "fdba74",
     "description": "Agent annotation: PR needs review feedback addressed or approval"
   },
   {
     "name": "needs-design",
-    "color": "fbca04",
+    "color": "a21caf",
     "description": "Agent annotation: design or requirements clarification is needed before landing"
   },
   {
     "name": "high-risk",
-    "color": "b60205",
+    "color": "9f1239",
     "description": "Agent annotation: higher merge risk due to scope, architecture, or validation uncertainty"
   },
   {
     "name": "low-risk",
-    "color": "0e8a16",
+    "color": "5eead4",
     "description": "Agent annotation: low-risk change with narrow scope"
   },
   {
     "name": "docs-only",
-    "color": "0075ca",
+    "color": "0369a1",
     "description": "Agent annotation: documentation-only change"
   },
   {
     "name": "test-only",
-    "color": "1d76db",
+    "color": "1d4ed8",
     "description": "Agent annotation: test-only change"
   },
   {
     "name": "embark-candidate",
-    "color": "5319e7",
+    "color": "4f46e5",
     "description": "Agent annotation: candidate for grouped embark validation"
   },
   {
     "name": "underlying-needed",
-    "color": "d93f0b",
+    "color": "9a3412",
     "description": "Agent annotation: needs an underlying remediation PR or set before landing"
   }
 ]

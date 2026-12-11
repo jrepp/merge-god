@@ -16,32 +16,32 @@ export interface PrStateLabelDefinition {
 export const PR_STATE_LABELS: Record<PrProcessingState, PrStateLabelDefinition> = {
   ready: {
     name: "merge:ready",
-    color: "0E8A16",
+    color: "0D6E6E",
     description: "merge-god may process or embark this PR",
   },
   processing: {
     name: "merge:processing",
-    color: "1D76DB",
+    color: "026AA2",
     description: "merge-god is actively processing this PR",
   },
   embarked: {
     name: "merge:embarked",
-    color: "5319E7",
+    color: "6B21A8",
     description: "merge-god included this PR in an embark cohort",
   },
   blocked: {
     name: "merge:blocked",
-    color: "D93F0B",
+    color: "C2410C",
     description: "merge-god is blocked and needs human input or external state",
   },
   failed: {
     name: "merge:failed",
-    color: "B60205",
+    color: "BE123C",
     description: "merge-god processing failed",
   },
   complete: {
     name: "merge:complete",
-    color: "0E8A16",
+    color: "115E59",
     description: "merge-god completed processing for this PR",
   },
 };

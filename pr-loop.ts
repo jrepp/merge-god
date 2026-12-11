@@ -758,63 +758,63 @@ export interface AgentTokenUsage {
 export const AGENT_ANNOTATION_LABELS: Record<string, { description: string; color: string }> = {
   large: {
     description: "Agent annotation: broad PR with many files or substantial review surface",
-    color: "d4c5f9",
+    color: "7e22ce",
   },
   "too-large": {
     description: "Agent annotation: PR is too large to safely process as one landing unit",
-    color: "b60205",
+    color: "881337",
   },
   unaligned: {
     description: "Agent annotation: implementation appears unaligned with design, requirements, or merge rules",
-    color: "fbca04",
+    color: "facc15",
   },
   "needs-split": {
     description: "Agent annotation: PR should be split into smaller or underlying PRs",
-    color: "d93f0b",
+    color: "c2410c",
   },
   "needs-ci": {
     description: "Agent annotation: CI or validation failures need remediation",
-    color: "d93f0b",
+    color: "be123c",
   },
   "needs-rebase": {
     description: "Agent annotation: PR needs to be updated from its base branch",
-    color: "fbca04",
+    color: "fcd34d",
   },
   "needs-conflict-resolution": {
     description: "Agent annotation: PR needs merge conflict resolution",
-    color: "d93f0b",
+    color: "b43e0c",
   },
   "needs-review": {
     description: "Agent annotation: PR needs review feedback addressed or approval",
-    color: "fbca04",
+    color: "fdba74",
   },
   "needs-design": {
     description: "Agent annotation: design or requirements clarification is needed before landing",
-    color: "fbca04",
+    color: "a21caf",
   },
   "high-risk": {
     description: "Agent annotation: higher merge risk due to scope, architecture, or validation uncertainty",
-    color: "b60205",
+    color: "9f1239",
   },
   "low-risk": {
     description: "Agent annotation: low-risk change with narrow scope",
-    color: "0e8a16",
+    color: "5eead4",
   },
   "docs-only": {
     description: "Agent annotation: documentation-only change",
-    color: "0075ca",
+    color: "0369a1",
   },
   "test-only": {
     description: "Agent annotation: test-only change",
-    color: "1d76db",
+    color: "1d4ed8",
   },
   "embark-candidate": {
     description: "Agent annotation: candidate for grouped embark validation",
-    color: "5319e7",
+    color: "4f46e5",
   },
   "underlying-needed": {
     description: "Agent annotation: needs an underlying remediation PR or set before landing",
-    color: "d93f0b",
+    color: "9a3412",
   },
 };
 
@@ -1218,6 +1218,36 @@ export function getOpenPrs(): CategorizedPRs {
   for (const event of result.events) {
     logJson("fetch_prs", event);
   }
+
+  // Optional bounded queue replenishment when active for-review/for-landing queue is empty.
+  const autoLimitRaw = Number.parseInt(process.env["MERGE_GOD_AUTO_TRIAGE_LIMIT"] ?? "", 10);
+  const autoLimit = Number.isFinite(autoLimitRaw) && autoLimitRaw > 0 ? autoLimitRaw : 0;
+  if (
+    autoLimit > 0 &&
+    result.categorized["for-review"].length === 0 &&
+    result.categorized["for-landing"].length === 0 &&
+    result.categorized["untagged"].length > 0
+  ) {
+    const promoted: Record<string, unknown>[] = [];
+    const remainingUntagged: Record<string, unknown>[] = [];
+    for (const pr of result.categorized["untagged"]) {
+      const prNum = typeof pr["number"] === "number" ? pr["number"] : null;
+      if (promoted.length < autoLimit && prNum) {
+        const [addCode] = runCommand(["gh", "pr", "edit", String(prNum), "--add-label", "for-review"], undefined, 30);
+        if (addCode === 0) {
+          promoted.push(pr);
+          logJson("auto_triage_promoted", { pr_number: prNum, label: "for-review", limit: autoLimit });
+          continue;
+        }
+      }
+      remainingUntagged.push(pr);
+    }
+    if (promoted.length > 0) {
+      result.categorized["for-review"].push(...promoted);
+      result.categorized["untagged"] = remainingUntagged;
+    }
+  }
+
   logJson("fetch_prs", result.summary);
   return result.categorized;
 }

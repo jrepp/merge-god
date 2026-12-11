@@ -17,6 +17,7 @@ export const repositoryConfigSchema = z.looseObject({
   max_tool_calls: z.number().int().positive().optional(),
   pi_stall_seconds: z.number().positive().optional(),
   pi_max_restarts: z.number().int().min(0).optional(),
+  auto_triage_limit: z.number().int().min(0).optional(),
 });
 
 export const operatorConfigSchema = z.looseObject({
@@ -29,6 +30,7 @@ export const operatorConfigSchema = z.looseObject({
   max_tool_calls: z.number().int().positive().optional(),
   pi_stall_seconds: z.number().positive().optional(),
   pi_max_restarts: z.number().int().min(0).optional(),
+  auto_triage_limit: z.number().int().min(0).optional(),
 });
 
 export type RepositoryConfig = z.infer<typeof repositoryConfigSchema>;
