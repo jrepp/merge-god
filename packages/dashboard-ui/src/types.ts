@@ -102,6 +102,27 @@ export interface RepoStateSummarySnapshot {
   out_of_sync_branches: OutOfSyncBranchSnapshot[];
 }
 
+export interface AgentToolTraceEntry {
+  timestamp: string;
+  action: string;
+  tool: string;
+  detail: string | null;
+  success: boolean | null;
+}
+
+export interface AgentTelemetrySnapshot {
+  model: string | null;
+  provider: string | null;
+  pi_version: string | null;
+  tool_calls_total: number;
+  tool_calls_failed: number;
+  restarts: number;
+  last_tool: string | null;
+  last_tool_detail: string | null;
+  last_activity_at: string | null;
+  recent_tools: AgentToolTraceEntry[];
+}
+
 export interface RepoSnapshot {
   name: string;
   path: string;
@@ -122,6 +143,7 @@ export interface RepoSnapshot {
   current_agent_invocation: AgentInvocationSnapshot | null;
   agent_history: AgentInvocationSnapshot[];
   agent_observations: AgentObservationSnapshot[];
+  agent_telemetry?: AgentTelemetrySnapshot | null;
   workflow_snapshot: WorkflowStateSnapshotDto | null;
   workflow_state_error: string | null;
   repo_state_summary: RepoStateSummarySnapshot | null;

@@ -36,6 +36,7 @@ import {
   statusKeyOf,
   type AgentInvocationSnapshot,
   type AgentObservationSnapshot,
+  type AgentTelemetrySnapshot,
   type DashboardSnapshot,
   type PendingConfirmationSnapshot,
   type PrQueueSnapshot,
@@ -304,6 +305,7 @@ export class RepoMonitor {
   agentHistory = new BoundedArray<AgentInvocation>(50);
   currentAgentInvocation: AgentInvocation | null = null;
   agentObservations = new BoundedArray<AgentObservationSnapshot>(50);
+  agentTelemetry: AgentTelemetrySnapshot | null = null;
   agentRunning = false;
   workflowSnapshot: WorkflowStateSnapshotDto | null = null;
   workflowStateError: string | null = null;
@@ -849,22 +851,43 @@ export class RepoMonitor {
       this.handleGitOpsEvent(data);
     } else if (eventType === "metric") {
       this.handleMetricEvent(data);
+    } else if (eventType === "pi_startup") {
+      const modelCfg = asRecord(data["model_config"]);
+      const modelId = toStr(modelCfg["id"] ?? modelCfg["name"]).trim() || null;
+      const provider = toStr(data["provider"] ?? modelCfg["provider"]).trim() || null;
+      const piVersion = toStr(data["pi_version"]).trim() || null;
+      const current = this.ensureAgentTelemetry();
+      if (modelId) current.model = modelId;
+      if (provider) current.provider = provider;
+      if (piVersion) current.pi_version = piVersion;
+      current.last_activity_at = nowIso();
     } else if (eventType === "agent_progress") {
       const action = toStr(data["action"]);
       const tool = toStr(data["tool"]);
+      const detail = toStr(data["detail"]).trim() || null;
       const prRaw = data["pr_number"];
       const prPrefix = typeof prRaw === "number" || typeof prRaw === "string" ? `PR #${prRaw}: ` : "";
       const current = toNum(data["current"]);
       const total = toNum(data["total"]);
       const percentage = toNum(data["percentage"]);
+      const telemetry = this.ensureAgentTelemetry();
+      const ts = nowIso();
+      telemetry.last_activity_at = ts;
       if (action === "tool_started" && tool) {
-        this.current_action = `${prPrefix}running ${tool}...`;
+        telemetry.tool_calls_total += 1;
+        telemetry.last_tool = tool;
+        telemetry.last_tool_detail = detail;
+        telemetry.recent_tools = [
+          ...telemetry.recent_tools.slice(-9),
+          { timestamp: ts, action: "tool_started", tool, detail, success: null },
+        ];
+        this.current_action = detail ? `${prPrefix}${tool}: ${detail}` : `${prPrefix}running ${tool}...`;
         this.agentObservations.append({
-          timestamp: nowIso(),
+          timestamp: ts,
           level: "info",
           category: "tool_started",
-          summary: `${prPrefix}running ${tool}`,
-          detail: tool,
+          summary: detail ? `${prPrefix}${tool}: ${detail}` : `${prPrefix}running ${tool}`,
+          detail: detail ?? tool,
           needs: [],
           signal_refs: [],
           grounding_refs: [],
@@ -873,19 +896,34 @@ export class RepoMonitor {
         });
       } else if (action === "tool_completed" && tool) {
         const ok = data["success"] !== false;
-        this.current_action = `${prPrefix}${tool} ${ok ? "completed" : "failed"}`;
+        if (!ok) telemetry.tool_calls_failed += 1;
+        telemetry.last_tool = tool;
+        if (detail) telemetry.last_tool_detail = detail;
+        telemetry.recent_tools = [
+          ...telemetry.recent_tools.slice(-9),
+          { timestamp: ts, action: "tool_completed", tool, detail: detail ?? telemetry.last_tool_detail, success: ok },
+        ];
+        this.current_action = `${prPrefix}${tool} ${ok ? "completed" : "failed"}${detail ? ` (${detail})` : ""}`;
         this.agentObservations.append({
-          timestamp: nowIso(),
+          timestamp: ts,
           level: ok ? "info" : "warning",
           category: "tool_completed",
           summary: `${prPrefix}${tool} ${ok ? "completed" : "failed"}`,
-          detail: tool,
+          detail: detail ?? tool,
           needs: [],
           signal_refs: [],
           grounding_refs: [],
           confidence: null,
           suggested_next: "",
         });
+      } else if (action === "watchdog_restart") {
+        telemetry.restarts += 1;
+        telemetry.recent_tools = [
+          ...telemetry.recent_tools.slice(-9),
+          { timestamp: ts, action: "watchdog_restart", tool: "watchdog", detail, success: false },
+        ];
+        this.current_action = `${prPrefix}watchdog restarted pi${detail ? ` (${detail})` : ""}`;
+        this.logs.append(`Watchdog restarted pi${detail ? `: ${detail}` : ""}`);
       } else if (total > 0) {
         this.current_action = `Progress: ${current}/${total} (${Math.round(percentage)}%)`;
       } else {
@@ -965,6 +1003,24 @@ export class RepoMonitor {
       }
     }
     this.emit("state");
+  }
+
+  private ensureAgentTelemetry(): AgentTelemetrySnapshot {
+    if (!this.agentTelemetry) {
+      this.agentTelemetry = {
+        model: null,
+        provider: null,
+        pi_version: null,
+        tool_calls_total: 0,
+        tool_calls_failed: 0,
+        restarts: 0,
+        last_tool: null,
+        last_tool_detail: null,
+        last_activity_at: nowIso(),
+        recent_tools: [],
+      };
+    }
+    return this.agentTelemetry;
   }
 
   private handleIteration(data: Record<string, unknown>): void {
@@ -1268,6 +1324,9 @@ export class RepoMonitor {
         : null,
       agent_history: this.agentHistory.toArray().map((i) => i.toSnapshot()),
       agent_observations: this.agentObservations.toArray(),
+      agent_telemetry: this.agentTelemetry
+        ? { ...this.agentTelemetry, recent_tools: [...this.agentTelemetry.recent_tools] }
+        : null,
       workflow_snapshot: this.workflowSnapshot,
       workflow_state_error: this.workflowStateError,
       repo_state_summary: this.repoState ? buildRepoStateSummary(this.repoState) : null,
@@ -1582,6 +1641,7 @@ export class DashboardController {
     monitor.stop();
     monitor.processingPR = null;
     monitor.agentRunning = false;
+    monitor.agentTelemetry = null;
     monitor.pending_confirmation = null;
     monitor.current_action = "Re-firing run...";
     monitor.logs.append("Operator requested run re-fire");
@@ -1601,6 +1661,15 @@ export class DashboardController {
     started_at: string | null;
     elapsed_seconds: number | null;
     current_action: string | null;
+    model: string | null;
+    provider: string | null;
+    tool_calls_total: number;
+    tool_calls_failed: number;
+    restarts: number;
+    last_tool: string | null;
+    last_tool_detail: string | null;
+    last_activity_age_seconds: number | null;
+    recent_tools: AgentTelemetrySnapshot["recent_tools"];
   }> {
     const now = Date.now();
     const runs = [];
@@ -1608,6 +1677,8 @@ export class DashboardController {
       if (!monitor.processingPR && !monitor.agentRunning) continue;
       const startedAt = monitor.processingPR?.started_at ?? monitor.currentAgentInvocation?.timestamp.toISOString() ?? null;
       const startedMs = startedAt ? Date.parse(startedAt) : NaN;
+      const tel = monitor.agentTelemetry;
+      const lastActMs = tel?.last_activity_at ? Date.parse(tel.last_activity_at) : NaN;
       runs.push({
         repo_name: monitor.name,
         status: monitor.status,
@@ -1618,6 +1689,15 @@ export class DashboardController {
         started_at: startedAt,
         elapsed_seconds: Number.isFinite(startedMs) ? Math.max(0, Math.round((now - startedMs) / 1000)) : null,
         current_action: monitor.current_action,
+        model: tel?.model ?? null,
+        provider: tel?.provider ?? null,
+        tool_calls_total: tel?.tool_calls_total ?? 0,
+        tool_calls_failed: tel?.tool_calls_failed ?? 0,
+        restarts: tel?.restarts ?? 0,
+        last_tool: tel?.last_tool ?? null,
+        last_tool_detail: tel?.last_tool_detail ?? null,
+        last_activity_age_seconds: Number.isFinite(lastActMs) ? Math.max(0, Math.round((now - lastActMs) / 1000)) : null,
+        recent_tools: tel ? [...tel.recent_tools] : [],
       });
     }
     return runs;

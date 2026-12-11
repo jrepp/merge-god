@@ -168,8 +168,9 @@ export interface PiAgentTurnMeasurement {
 }
 
 export interface PiAgentProgress {
-  action: "agent_started" | "tool_started" | "tool_completed";
+  action: "agent_started" | "tool_started" | "tool_completed" | "watchdog_restart";
   tool?: string;
+  detail?: string;
   success?: boolean;
 }
 
@@ -367,21 +368,45 @@ export function piAgentCompletionTelemetry(
   };
 }
 
+function sanitizeToolDetail(raw: string): string {
+  const firstLine = raw.split(/\r?\n/).find((l) => l.trim().length > 0)?.trim() ?? "";
+  const redacted = firstLine
+    .replace(/\b([A-Z0-9_]*(?:TOKEN|KEY|SECRET|PASSWORD|PASS|AUTH)[A-Z0-9_]*)=([^\s'"]+)/gi, "$1=<redacted>")
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer <redacted>");
+  return redacted.length > 100 ? `${redacted.slice(0, 97)}...` : redacted;
+}
+
+function extractToolDetail(args: unknown): string | undefined {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return undefined;
+  const rec = args as Record<string, unknown>;
+  for (const key of ["command", "cmd", "filePath", "file_path", "path", "pattern", "status", "summary", "url"]) {
+    const val = rec[key];
+    if (typeof val === "string" && val.trim().length > 0) {
+      const cleaned = sanitizeToolDetail(val);
+      if (cleaned) return cleaned;
+    }
+  }
+  return undefined;
+}
+
 /** Reduce pi's verbose JSON event stream to safe, operator-facing progress. */
 export function piAgentProgressFromRuntimeEvent(value: unknown): PiAgentProgress | null {
   if (typeof value !== "object" || value === null) return null;
   const event = value as Record<string, unknown>;
   if (event["type"] === "agent_start") return { action: "agent_started" };
   if (event["type"] === "tool_execution_start" && typeof event["toolName"] === "string") {
-    return { action: "tool_started", tool: event["toolName"] };
+    const detail = extractToolDetail(event["args"]);
+    return { action: "tool_started", tool: event["toolName"], ...(detail ? { detail } : {}) };
   }
   if (event["type"] === "tool_execution_end" && typeof event["toolName"] === "string") {
     const result = typeof event["result"] === "object" && event["result"] !== null
       ? event["result"] as Record<string, unknown>
       : {};
+    const detail = extractToolDetail(event["args"]);
     return {
       action: "tool_completed",
       tool: event["toolName"],
+      ...(detail ? { detail } : {}),
       success: result["isError"] !== true,
     };
   }
@@ -1779,6 +1804,10 @@ export async function runPiAgent(
         stderr += stderr.endsWith("\n") || stderr.length === 0 ? stallMsg : `\n${stallMsg}`;
         if (canRestart) {
           restarts += 1;
+          progressObserver?.({
+            action: "watchdog_restart",
+            detail: `restarted after ${stallTimeoutSeconds}s stall (${restarts}/${maxRestarts})`,
+          });
           continue;
         }
       }

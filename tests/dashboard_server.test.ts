@@ -8,6 +8,7 @@ import { DashboardController, processFailureReason } from "../dashboard_runtime"
 import { startDashboardServer } from "../dashboard_server";
 import { parseDashboardCliArgs } from "../dashboard";
 import type { DashboardSnapshot } from "../dashboard_projections";
+import { piAgentProgressFromRuntimeEvent } from "../coordination";
 
 function makeTempConfig(): { dir: string; configPath: string; repoDir: string; scriptPath: string } {
   const dir = mkdtempSync(path.join(tmpdir(), "mg-web-dash-"));
@@ -226,17 +227,49 @@ describe("dashboard runtime + HTTP/SSE server", () => {
       assert.equal(repoJson.agent_history.length, 1);
       assert.equal(repoJson.pending_confirmation, null);
 
-      // Active run check-in endpoint reports in-flight PRs and restart route re-fires cleanly
+      // Active run check-in endpoint reports in-flight PRs and rich agent telemetry
       monitor.processEvent({
         event: "process_pr",
         data: { action: "start", pr_number: 99, title: "Active PR", mode: "for-review", head_branch: "feat/x", base_branch: "main" },
       });
+      monitor.processEvent({
+        event: "pi_startup",
+        data: { provider: "openai", pi_version: "1.7.0", model_config: { id: "demo-model" } },
+      });
+      const parsedTool = piAgentProgressFromRuntimeEvent({
+        type: "tool_execution_start",
+        toolName: "bash",
+        args: { command: "API_TOKEN=secret123 npm test" },
+      });
+      assert.equal(parsedTool?.detail, "API_TOKEN=<redacted> npm test");
+      monitor.processEvent({
+        event: "agent_progress",
+        data: { pr_number: 99, ...parsedTool },
+      });
+      monitor.processEvent({
+        event: "agent_progress",
+        data: { pr_number: 99, action: "watchdog_restart", detail: "restarted after 300s stall (1/1)" },
+      });
       const activeRes = await fetch(`${server.url}/api/active`);
       assert.equal(activeRes.status, 200);
-      const activeJson = (await activeRes.json()) as { count: number; runs: Array<{ repo_name: string; pr_number: number | string | null }> };
+      const activeJson = (await activeRes.json()) as {
+        count: number;
+        runs: Array<{
+          repo_name: string;
+          pr_number: number | string | null;
+          model: string | null;
+          tool_calls_total: number;
+          restarts: number;
+          last_tool_detail: string | null;
+        }>;
+      };
       assert.equal(activeJson.count, 1);
       assert.equal(activeJson.runs[0]?.repo_name, "sample-repo");
       assert.equal(activeJson.runs[0]?.pr_number, 99);
+      assert.equal(activeJson.runs[0]?.model, "demo-model");
+      assert.equal(activeJson.runs[0]?.tool_calls_total, 1);
+      assert.equal(activeJson.runs[0]?.restarts, 1);
+      assert.equal(activeJson.runs[0]?.last_tool_detail, "API_TOKEN=<redacted> npm test");
 
       const restartMissing = await fetch(`${server.url}/api/repos/does-not-exist/restart`, { method: "POST" });
       assert.equal(restartMissing.status, 404);
