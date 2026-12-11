@@ -8,9 +8,9 @@
  */
 
 import { existsSync, readFileSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
 import { basename, resolve } from "node:path";
 import YAML from "yaml";
+import { AppStore } from "./app_store";
 import { parseOperatorConfig } from "./schemas/config";
 import { StateTracker } from "./state_tracker";
 import { getBranchesWithPRs, type PullRequest } from "./models";
@@ -125,22 +125,14 @@ export function loadPriorAttemptsFromDb(
   limit = 5,
 ): PriorAttemptSummary[] {
   if (!existsSync(dbPath)) return [];
-  let db: DatabaseSync | null = null;
+  let store: AppStore | null = null;
   try {
-    db = new DatabaseSync(dbPath, { readOnly: true });
-    const rows = db
-      .prepare(
-        `SELECT id, action_type, success, error_message, started_at, completed_at, duration_seconds
-         FROM processing_history
-         WHERE repo_name = ? AND pr_number = ?
-         ORDER BY id DESC
-         LIMIT ?`,
-      )
-      .all(repoName, prNumber, limit) as Array<Record<string, unknown>>;
+    store = new AppStore(dbPath);
+    const rows = store.getProcessingHistory(repoName, prNumber, limit);
     return rows.map((r) => ({
       id: Number(r["id"] ?? 0),
       action_type: String(r["action_type"] ?? "unknown"),
-      success: Number(r["success"] ?? 0) === 1,
+      success: Boolean(r["success"]),
       error_message: typeof r["error_message"] === "string" ? r["error_message"] : null,
       started_at: typeof r["started_at"] === "string" ? r["started_at"] : null,
       completed_at: typeof r["completed_at"] === "string" ? r["completed_at"] : null,
@@ -150,7 +142,7 @@ export function loadPriorAttemptsFromDb(
     return [];
   } finally {
     try {
-      db?.close();
+      store?.close();
     } catch {
       // ignore
     }
