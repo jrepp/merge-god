@@ -371,6 +371,13 @@ function cmdTriage(g: GlobalArgs): number {
   return runChild("triage_cli.ts", args);
 }
 
+function cmdAssist(g: GlobalArgs): number {
+  const configPath = resolvePath(g.config, "config.yaml");
+  const dbPath = resolvePath(g.db, "merge-god-state.db");
+  const args = ["--config", configPath, "--db", dbPath, ...g.rest];
+  return runChild("assist_cli.ts", args);
+}
+
 function cmdScan(g: GlobalArgs): number {
   logText("Scanning and caching PR context...");
   const parsed = parseArgs({
@@ -826,6 +833,7 @@ const COMMANDS: ReadonlyArray<readonly [string, string, CommandHandler]> = [
   ["guidance", "Audit merge guidance consistency across repositories", cmdGuidance],
   ["commandments", "Derive or revise external commandments for onboarded repositories", cmdCommandments],
   ["triage", "Inspect PR queue health and transition eligible PRs to for-review", cmdTriage],
+  ["assist", "Escalate tricky PRs and generate expert-agent remediation briefs/worktrees", cmdAssist],
   ["status", "Show system status and statistics", cmdStatus],
   ["history", "Show trajectory timing and cost history", cmdHistory],
   ["repo", "Process the current repository queue", cmdCurrentRepo],
