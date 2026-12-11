@@ -14,6 +14,7 @@ import {
   prDetailsNumber,
   prDetailsTitle,
 } from "./pr_details_access_model";
+import { activePrStateLabel } from "./pr_state";
 
 export interface PrQueueDisplayInfo {
   number: number;
@@ -22,6 +23,7 @@ export interface PrQueueDisplayInfo {
   base_branch: string;
   ci_status: string;
   ci_failing: boolean;
+  state_label?: string | null;
 }
 
 export interface PrQueueDisplayOptions {
@@ -135,6 +137,12 @@ function ciFailingFromRecord(record: Record<string, unknown>, ciStatus: string):
 export function prQueueInfoFromRecord(value: unknown, options: PrQueueDisplayOptions = {}): PrQueueDisplayInfo {
   const record = recordValue(value);
   const ciStatus = ciStatusFromRecord(record);
+  const stateLabel =
+    typeof record["state_label"] === "string" && record["state_label"].trim()
+      ? record["state_label"].trim()
+      : Array.isArray(record["labels"])
+        ? activePrStateLabel(record["labels"])
+        : null;
   return {
     number: prDetailsNumber(record) ?? 0,
     title: truncateTitle(prDetailsTitle(record), options),
@@ -142,11 +150,13 @@ export function prQueueInfoFromRecord(value: unknown, options: PrQueueDisplayOpt
     base_branch: prDetailsBaseBranch(record, ""),
     ci_status: ciStatus,
     ci_failing: ciFailingFromRecord(record, ciStatus),
+    ...(stateLabel ? { state_label: stateLabel } : {}),
   };
 }
 
 export function prQueueInfoFromPullRequest(pr: PullRequest, options: PrQueueDisplayOptions = {}): PrQueueDisplayInfo {
   const ciStatus = getPRCiStatus(pr);
+  const stateLabel = activePrStateLabel(pr.labels ?? []);
   return {
     number: pr.number,
     title: truncateTitle(pr.title, options),
@@ -154,5 +164,6 @@ export function prQueueInfoFromPullRequest(pr: PullRequest, options: PrQueueDisp
     base_branch: pr.base_branch,
     ci_status: ciStatus,
     ci_failing: ciStatus === CIStatus.FAILURE,
+    ...(stateLabel ? { state_label: stateLabel } : {}),
   };
 }
