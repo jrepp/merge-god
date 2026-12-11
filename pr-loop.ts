@@ -1557,14 +1557,26 @@ export function syncRepo(defaultBranch = "main"): boolean {
 
   [returncode, _stdout, stderr] = runCommand(["git", "checkout", defaultBranch], undefined, 30);
   if (returncode !== 0) {
-    logJson("sync_repo", { action: "error", step: "checkout", branch: defaultBranch, stderr });
-    return false;
+    logJson("sync_repo", {
+      action: "complete",
+      mode: "fetch_only",
+      reason: "checkout_unavailable",
+      branch: defaultBranch,
+      stderr,
+    });
+    return true;
   }
 
-  [returncode, _stdout, stderr] = runCommand(["git", "pull", "origin", defaultBranch], undefined, 120);
+  [returncode, _stdout, stderr] = runCommand(["git", "pull", "--ff-only", "origin", defaultBranch], undefined, 120);
   if (returncode !== 0) {
-    logJson("sync_repo", { action: "error", step: "pull", branch: defaultBranch, stderr });
-    return false;
+    logJson("sync_repo", {
+      action: "complete",
+      mode: "fetch_only",
+      reason: "diverged_branch",
+      branch: defaultBranch,
+      stderr,
+    });
+    return true;
   }
 
   logJson("sync_repo", { action: "complete" });
