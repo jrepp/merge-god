@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { RepoSnapshot } from "../types";
 import { formatAge, formatClock, formatElapsed } from "../lib/format";
 import { OrnateFrame } from "./SacredSigil";
+import { LabelPill } from "./LabelPill";
 
 interface AgentActivityViewProps {
   repos: RepoSnapshot[];
@@ -333,9 +334,7 @@ export function AgentActivityView({
                         <span className="font-mono font-semibold text-[var(--color-text)]">
                           PR #{inv.pr_number ?? "N/A"}
                         </span>
-                        <span className="border border-[var(--color-border)] bg-[var(--color-surface)] px-1.5 py-0.5 font-mono text-xs text-[var(--color-primary)]">
-                          {inv.mode}
-                        </span>
+                        <LabelPill label={inv.mode} compact />
                       </div>
                       <div className="flex items-center gap-2 font-mono text-xs text-[var(--color-text-subtle)]">
                         {inv.duration !== null && <span>{Math.round(inv.duration)}s</span>}
