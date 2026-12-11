@@ -16,6 +16,7 @@
  *   - No label = the PR is skipped.
  */
 
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -256,14 +257,25 @@ function createAgentObservationObserver(): (observation: AgentObservation) => vo
  * Polls stdin for a JSON response line of the form `{"approved": true|false}`.
  * Returns true if approved, false if declined, errored, or timed out.
  */
-export async function requestConfirmation(
+export type ConfirmationOutcome = "approved" | "declined" | "timed_out";
+
+/**
+ * Request interactive confirmation from the dashboard / operator via stdin.
+ *
+ * Returns `"approved"`, `"declined"`, or `"timed_out"`. Each request includes a
+ * unique `request_id` so stale responses buffered in stdin for a timed-out
+ * prompt can never accidentally approve a subsequent PR.
+ */
+export async function requestConfirmationOutcome(
   actionType: string,
   description: string,
   prNumber: string | null = null,
   details: Record<string, unknown> | null = null,
   timeout = 300,
-): Promise<boolean> {
+): Promise<ConfirmationOutcome> {
+  const requestId = randomUUID();
   logJson("request_confirmation", {
+    request_id: requestId,
     action_type: actionType,
     description,
     pr_number: prNumber,
@@ -276,11 +288,11 @@ export async function requestConfirmation(
       name: actionType,
       effect: "mutation",
       target: prNumber === null ? undefined : `pr:${prNumber}`,
-      metadata: { description, details: details ?? {}, timeout_seconds: timeout },
+      metadata: { request_id: requestId, description, details: details ?? {}, timeout_seconds: timeout },
     },
-    () => new Promise<boolean>((resolve) => {
+    () => new Promise<ConfirmationOutcome>((resolve) => {
       let settled = false;
-      const finish = (val: boolean): void => {
+      const finish = (val: ConfirmationOutcome): void => {
         if (settled) return;
         settled = true;
         rl.close();
@@ -291,36 +303,55 @@ export async function requestConfirmation(
       const rl = readline.createInterface({ input: process.stdin, terminal: false });
 
       const timeoutHandle = setTimeout(() => {
-        logJson("confirmation_timeout", { action_type: actionType, timeout_seconds: timeout });
-        finish(false);
+        logJson("confirmation_timeout", { request_id: requestId, action_type: actionType, timeout_seconds: timeout });
+        finish("timed_out");
       }, timeout * 1000);
 
       rl.on("line", (line: string) => {
         const trimmed = line.trim();
         if (!trimmed) return;
         try {
-          const response = JSON.parse(trimmed) as { approved?: boolean };
+          const response = JSON.parse(trimmed) as { approved?: boolean; request_id?: string };
+          if (response.request_id && response.request_id !== requestId) {
+            logJson("confirmation_stale_ignored", {
+              expected_request_id: requestId,
+              received_request_id: response.request_id,
+              action_type: actionType,
+            });
+            return;
+          }
           const approved = !!response.approved;
-          logJson("confirmation_received", { action_type: actionType, approved });
-          finish(approved);
+          logJson("confirmation_received", { request_id: requestId, action_type: actionType, approved });
+          finish(approved ? "approved" : "declined");
         } catch (e) {
           logJson("confirmation_error", {
+            request_id: requestId,
             action_type: actionType,
             error: `JSON decode error: ${errMsg(e)}`,
             line: trimmed.slice(0, 100),
           });
-          finish(false);
+          finish("declined");
         }
       });
 
       rl.on("error", (e) => {
-        logJson("confirmation_error", { action_type: actionType, error: errMsg(e) });
-        finish(false);
+        logJson("confirmation_error", { request_id: requestId, action_type: actionType, error: errMsg(e) });
+        finish("declined");
       });
     }),
-    true,
+    "approved" as ConfirmationOutcome,
   );
-  return execution.value ?? true;
+  return execution.value ?? "approved";
+}
+
+export async function requestConfirmation(
+  actionType: string,
+  description: string,
+  prNumber: string | null = null,
+  details: Record<string, unknown> | null = null,
+  timeout = 300,
+): Promise<boolean> {
+  return (await requestConfirmationOutcome(actionType, description, prNumber, details, timeout)) === "approved";
 }
 
 /**
@@ -1761,15 +1792,24 @@ export async function processPr(
     },
     async (span) => {
   if (interactive) {
-    const approved = await requestConfirmation("process_pr", `Process PR #${prNumber}: ${title}`, String(prNumber), {
-      title,
-      mode,
-      head_branch: headBranch,
-      base_branch: baseBranch,
-      url,
-    });
+    const outcome = await requestConfirmationOutcome(
+      "process_pr",
+      `Process PR #${prNumber}: ${title}`,
+      String(prNumber),
+      {
+        title,
+        mode,
+        head_branch: headBranch,
+        base_branch: baseBranch,
+        url,
+      },
+    );
 
-    if (!approved) {
+    if (outcome === "timed_out") {
+      logJson("process_pr", { action: "confirmation_timed_out", pr_number: prNumber });
+      return false;
+    }
+    if (outcome !== "approved") {
       logJson("process_pr", { action: "declined_by_user", pr_number: prNumber });
       setPrStateLabel(prNumber, "blocked", "Declined by user");
       return false;

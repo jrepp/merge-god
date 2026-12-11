@@ -113,6 +113,7 @@ export interface WorkflowStateSnapshotDto {
 }
 
 export interface PendingConfirmationSnapshot {
+  request_id?: string | null;
   repo_name: string;
   action_type: string;
   description: string;

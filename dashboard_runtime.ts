@@ -729,13 +729,15 @@ export class RepoMonitor {
   }
 
   sendConfirmationResponse(approved: boolean): boolean {
-    if (!this.process || !this.process.stdin) {
+    if (!this.process || !this.process.stdin || !this.pending_confirmation) {
       this.pending_confirmation = null;
       this.emit("confirmation");
       return false;
     }
+    const requestId = this.pending_confirmation.request_id ?? undefined;
     try {
-      this.process.stdin.write(JSON.stringify({ approved }) + "\n");
+      const payload = requestId ? { approved, request_id: requestId } : { approved };
+      this.process.stdin.write(JSON.stringify(payload) + "\n");
       this.pending_confirmation = null;
       this.appendLog(approved ? "Confirmation approved via web UI" : "Confirmation declined via web UI");
       this.emit("confirmation");
@@ -801,7 +803,9 @@ export class RepoMonitor {
       const current = toNum(data["current"]);
       const total = toNum(data["total"]);
       const percentage = toNum(data["percentage"]);
-      this.current_action = `Progress: ${current}/${total} (${Math.round(percentage)}%)`;
+      this.current_action = total > 0
+        ? `Progress: ${current}/${total} (${Math.round(percentage)}%)`
+        : "Agent working...";
     } else if (eventType === "agent_error") {
       this.handleAgentError(data);
     } else if (eventType === "agent_retry") {
@@ -842,7 +846,9 @@ export class RepoMonitor {
       const description = toStr(data["description"], "Perform action");
       const prRaw = data["pr_number"];
       const prNumber = typeof prRaw === "number" || typeof prRaw === "string" ? prRaw : null;
+      const requestId = typeof data["request_id"] === "string" ? data["request_id"] : null;
       this.pending_confirmation = {
+        request_id: requestId,
         repo_name: this.name,
         action_type: actionType,
         description,
@@ -854,6 +860,24 @@ export class RepoMonitor {
       this.logs.append(`Confirmation needed: ${actionType} - ${description}`);
       this.emit("confirmation");
       return;
+    } else if (
+      eventType === "confirmation_timeout" ||
+      eventType === "confirmation_received" ||
+      eventType === "confirmation_error"
+    ) {
+      const incomingId = typeof data["request_id"] === "string" ? data["request_id"] : null;
+      if (
+        this.pending_confirmation &&
+        (!incomingId || !this.pending_confirmation.request_id || this.pending_confirmation.request_id === incomingId)
+      ) {
+        this.pending_confirmation = null;
+        if (eventType === "confirmation_timeout") {
+          this.current_action = "Confirmation timed out (retrying next cycle)";
+          this.logs.append(`Confirmation timed out after ${toNum(data["timeout_seconds"], 300)}s`);
+        }
+        this.emit("confirmation");
+        return;
+      }
     }
     this.emit("state");
   }

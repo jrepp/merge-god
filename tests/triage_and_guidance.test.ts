@@ -10,6 +10,7 @@ import { evaluatePrForTriage } from "../triage";
 import { buildPiExtensionInjection, discoverAdditionalSkillDirs } from "../coordination";
 import { getMergeRules } from "../pr-loop";
 import { parseOperatorConfig } from "../schemas/config";
+import { RepoMonitor } from "../dashboard_runtime";
 import { CIStatus, PRState, createCICheck, createPullRequest } from "../models";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
@@ -190,5 +191,45 @@ describe("PR triage, merge guidance audit, and repo skill discovery", () => {
       { encoding: "utf8" },
     );
     assert.equal(tRes.status, 2);
+  });
+
+  test("RepoMonitor clears pending_confirmation on timeout/received and avoids 0/0 progress strings", () => {
+    const monitor = new RepoMonitor({
+      repoConfig: { name: "org/sample", path: "/tmp/nonexistent-sample", enabled: true },
+      scriptPath: "/tmp/pr-loop.ts",
+    });
+
+    monitor.processEvent({
+      event: "request_confirmation",
+      data: {
+        request_id: "req-1",
+        action_type: "process_pr",
+        description: "Process PR #42",
+        pr_number: "42",
+      },
+    });
+    assert.equal(monitor.pending_confirmation?.request_id, "req-1");
+
+    // Stale timeout for a different request_id must not clear the active prompt
+    monitor.processEvent({
+      event: "confirmation_timeout",
+      data: { request_id: "req-other", timeout_seconds: 300 },
+    });
+    assert.equal(monitor.pending_confirmation?.request_id, "req-1");
+
+    // Matching timeout clears the decree and prevents stale clicks from writing to stdin
+    monitor.processEvent({
+      event: "confirmation_timeout",
+      data: { request_id: "req-1", timeout_seconds: 300 },
+    });
+    assert.equal(monitor.pending_confirmation, null);
+    assert.equal(monitor.sendConfirmationResponse(true), false);
+
+    // 0/0 progress displays a clean status message instead of "Progress: 0/0 (0%)"
+    monitor.processEvent({
+      event: "agent_progress",
+      data: { current: 0, total: 0, percentage: 0 },
+    });
+    assert.equal(monitor.current_action, "Agent working...");
   });
 });
