@@ -333,6 +333,59 @@ function synthesizeRuleFromFailure(signal: DownstreamFailureSignal): string {
 }
 
 /**
+ * Classify a downstream PR agent failure into concrete, actionable failure
+ * signals suitable for revising external commandments.
+ */
+export function classifyDownstreamFailureSignals(opts: {
+  prNumber?: number;
+  failureReason?: string | null;
+  stderr?: string | null;
+  failedChecks?: Array<{ name?: string; conclusion?: string }>;
+}): DownstreamFailureSignal[] {
+  const signals: DownstreamFailureSignal[] = [];
+  const text = `${opts.failureReason ?? ""}\n${opts.stderr ?? ""}`.trim();
+  const lower = text.toLowerCase();
+
+  for (const check of (opts.failedChecks ?? []).slice(0, 3)) {
+    const name = check.name?.trim();
+    if (!name) continue;
+    const checkLower = name.toLowerCase();
+    const kind: DownstreamFailureKind =
+      /lint|fmt|format|typecheck|tsc|clippy|ruff|eslint/.test(checkLower)
+        ? "lint_failure"
+        : /sec|sast|codeql|trivy|mend|vuln|secret/.test(checkLower)
+          ? "security_finding"
+          : /test|spec|jest|vitest|pytest|e2e/.test(checkLower)
+            ? "test_failure"
+            : "ci_failure";
+    signals.push({
+      kind,
+      check_name: name,
+      summary: `${name} (${check.conclusion ?? "failure"})`,
+      ...(opts.prNumber ? { pr_number: opts.prNumber } : {}),
+    });
+  }
+
+  if (signals.length === 0 && text.length > 0) {
+    const snippet = text.replace(/\s+/g, " ").slice(0, 140);
+    let kind: DownstreamFailureKind = "other";
+    if (/conflict|mergeable|diverg/.test(lower)) kind = "conflict_failure";
+    else if (/lint|format|typecheck|tsc|golangci-lint|eslint|clippy/.test(lower)) kind = "lint_failure";
+    else if (/security|secret|cwe|vuln/.test(lower)) kind = "security_finding";
+    else if (/review|changes requested/.test(lower)) kind = "review_rejection";
+    else if (/worktree|uncommitted|dirty/.test(lower)) kind = "worktree_dirty";
+    else if (/test|assert|fail/.test(lower)) kind = "test_failure";
+    signals.push({
+      kind,
+      summary: snippet,
+      ...(opts.prNumber ? { pr_number: opts.prNumber } : {}),
+    });
+  }
+
+  return signals;
+}
+
+/**
  * Dynamically revise an external commandments document using downstream failure
  * signals. Deduplicates existing rules and appends a revision audit entry.
  */
