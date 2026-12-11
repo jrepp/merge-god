@@ -28,6 +28,7 @@
     "commandments.yaml",
     "merge_god/",
     "schemas/",
+    "packages/dashboard-ui/dist/",
     "packages/github-sync/src/",
     "packages/github-sync/package.json",
     "packages/workflow-ir-core/src/",
@@ -37,7 +38,10 @@
     "tsconfig.json"
   ],
   "scripts": {
-    "ci": "npm run typecheck && npm test && npm run test:coverage:check && npm run test:package && npm run markdownlint",
+    "ci": "npm run typecheck && npm run build:ui && npm test && npm run test:coverage:check && npm run test:package && npm run markdownlint",
+    "build:ui": "npm --workspace @merge-god/dashboard-ui run build",
+    "dev:ui": "npm --workspace @merge-god/dashboard-ui run dev",
+    "audit:web": "overtruss-web audit .",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test tests/*.test.ts packages/github-sync/tests/*.test.ts packages/workflow-ir-core/tests/*.test.ts",
     "test:pi-interactions": "node --import tsx --test tests/pi_agent_interactions.test.ts",

@@ -1,0 +1,20 @@
+{
+  "files": [
+    "*.ts",
+    "agents/**/*.ts",
+    "merge_god/**/*.ts",
+    "pi/**/*.ts",
+    "packages/*/src/**/*.{ts,tsx}"
+  ],
+  "except": [
+    "execution_policy.ts",
+    "command_runner.ts",
+    "coordination.ts",
+    "packages/github-sync/src/git-client.ts",
+    "packages/github-sync/src/forge/github.ts",
+    "packages/workflow-ir-core/src/index.ts"
+  ],
+  "module": "node:child_process",
+  "name": "spawnSync",
+  "reason": "Route synchronous subprocesses through ExecutionPolicy so dry-run tracing and timeouts apply uniformly."
+}

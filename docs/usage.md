@@ -7,12 +7,16 @@ order: 11
 
 ## The dashboard
 
-`dashboard.ts` is the control center. It reads `config.yaml`, spawns one
-`pr-loop.ts` monitor per enabled repo, and renders a live view.
+`dashboard.ts` is the real-time web control plane. It reads `config.yaml`,
+monitors each enabled repo (directly or with `--workers N` bounded concurrency),
+and serves a React + Vite + Tailwind web UX backed by Server-Sent Events (SSE)
+at `http://127.0.0.1:4173`.
 
 ```bash
-npx tsx dashboard.ts                 # run with config.yaml
+npx tsx dashboard.ts                 # run with config.yaml on 127.0.0.1:4173
 npx tsx dashboard.ts my-config.yaml  # alternate config
+npx tsx dashboard.ts --port 8080 --open  # custom port and open browser
+npx tsx dashboard.ts --workers 3     # bound concurrent repos behind SSE
 npx tsx dashboard.ts --dry-run       # validate, don't start
 ```
 
@@ -20,16 +24,12 @@ The published CLI uses the same default:
 
 ```bash
 npx merge-god@latest dashboard
-npx merge-god@latest --config my-config.yaml dashboard
+npx merge-god@latest --config my-config.yaml dashboard --open
 ```
 
-Run it inside `tmux` or `screen` so it survives a disconnected session. When
-there's no TTY (CI, background), it automatically drops into non-interactive
-logging mode.
-
-At startup the dashboard shows the **tag selection criteria** — the labels that
-trigger processing — alongside per-repo status, live processing updates,
-statistics, recent activity, and recent logs.
+The web UX streams live fleet readiness, clickable repository sectors, priority
+work, PR queues, durable workflow state, agent observations and history, and
+non-blocking confirmation approve/decline actions over `GET /api/events`.
 
 ## Interactive bootstrap
 

@@ -12,8 +12,9 @@ over the open PRs in your repositories and uses an AI agent to do the tedious
 work of **landing them**: resolving merge conflicts, responding to code reviews,
 fixing failing CI, and then merging — all without babysitting.
 
-A single live TUI dashboard watches every configured repository at once, so you
-can monitor a fleet of repos from one terminal.
+A single real-time web dashboard watches every configured repository at once
+over Server-Sent Events (SSE), so you can monitor and steer a fleet of repos
+from your browser.
 
 ## Why?
 

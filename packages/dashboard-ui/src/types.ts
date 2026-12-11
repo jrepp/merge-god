@@ -1,0 +1,189 @@
+export interface PrQueueDisplayInfo {
+  number: number;
+  title: string;
+  head_branch: string;
+  base_branch: string;
+  ci_status: string;
+  ci_failing: boolean;
+}
+
+export interface AgentInvocationSnapshot {
+  pr_number: number | null;
+  mode: string;
+  prompt: string;
+  prompt_size: number;
+  timestamp: string;
+  duration: number | null;
+  success: boolean | null;
+  returncode: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+export interface AgentObservationSnapshot {
+  timestamp: string;
+  level: string;
+  category: string;
+  summary: string;
+  detail: string;
+  needs: string[];
+  signal_refs: string[];
+  grounding_refs: string[];
+  confidence: number | null;
+  suggested_next: string;
+}
+
+export interface ProcessingPrSnapshot {
+  number: number | string;
+  title: string;
+  mode: string;
+  head_branch: string;
+  base_branch: string;
+  started_at: string;
+}
+
+export interface RepoStatsSnapshot {
+  prs_processed: number;
+  successes: number;
+  failures: number;
+  iteration: number;
+}
+
+export interface PrQueueSnapshot {
+  for_review: PrQueueDisplayInfo[];
+  for_landing: PrQueueDisplayInfo[];
+  untagged: PrQueueDisplayInfo[];
+}
+
+export interface WorkflowStateSnapshotDto {
+  run_id: string;
+  workflow_label: string;
+  status: string;
+  status_label: string;
+  phase: string;
+  phase_label: string;
+  started_at: string;
+  heartbeat_at: string | null;
+  completed_at: string | null;
+  work_item_count: number;
+  active_activity_count: number;
+  failed_activity_count: number;
+  blocked_activity_count: number;
+  blocker_count: number;
+  active_pr_numbers: number[];
+  current_work: string | null;
+  next_action: string | null;
+  latest_event: string | null;
+  latest_event_actor: string | null;
+  latest_event_at: string | null;
+}
+
+export interface PendingConfirmationSnapshot {
+  repo_name: string;
+  action_type: string;
+  description: string;
+  pr_number: number | string | null;
+  details: Record<string, unknown>;
+  requested_at: string;
+}
+
+export interface OutOfSyncBranchSnapshot {
+  branch_name: string;
+  needs_push: boolean;
+  needs_pull: boolean;
+}
+
+export interface RepoStateSummarySnapshot {
+  total_branches: number;
+  branches_with_prs: number;
+  branches_needing_sync: number;
+  failing_ci: number;
+  failing_ci_branches: string[];
+  out_of_sync_branches: OutOfSyncBranchSnapshot[];
+}
+
+export interface RepoSnapshot {
+  name: string;
+  path: string;
+  repo: string | null;
+  enabled: boolean;
+  watch_issues: boolean;
+  interactive: boolean;
+  status: string;
+  status_key: string;
+  is_problem: boolean;
+  current_pr: string | null;
+  current_action: string | null;
+  last_update: string | null;
+  stats: RepoStatsSnapshot;
+  pr_queue: PrQueueSnapshot;
+  processing_pr: ProcessingPrSnapshot | null;
+  agent_running: boolean;
+  current_agent_invocation: AgentInvocationSnapshot | null;
+  agent_history: AgentInvocationSnapshot[];
+  agent_observations: AgentObservationSnapshot[];
+  workflow_snapshot: WorkflowStateSnapshotDto | null;
+  workflow_state_error: string | null;
+  repo_state_summary: RepoStateSummarySnapshot | null;
+  state_loading: boolean;
+  state_loaded: boolean;
+  state_load_error: string | null;
+  pending_confirmation: PendingConfirmationSnapshot | null;
+  logs: string[];
+}
+
+export interface PriorityWorkItem {
+  repo_name: string;
+  status_key: string;
+  work: string;
+  pr: string;
+  last_update: string | null;
+  signal: string;
+  score: number;
+  is_problem: boolean;
+  queued: number;
+}
+
+export interface SignalEntry {
+  repo_name: string;
+  last_update: string | null;
+  message: string;
+  is_problem: boolean;
+}
+
+export interface FleetOverviewSnapshot {
+  total_repos: number;
+  active_repos: number;
+  active_agents: number;
+  active_workflows: number;
+  loaded_states: number;
+  loading_states: number;
+  review_queue: number;
+  landing_queue: number;
+  skipped_queue: number;
+  problems: number;
+  confirmations: number;
+  failing_ci: number;
+  sync_debt: number;
+  workflow_blocked: number;
+  workflow_failed: number;
+  workflow_blockers: number;
+  branches_with_prs: number;
+  prs_processed: number;
+  successes: number;
+  failures: number;
+  success_rate: number | null;
+  readiness: number;
+  status_counts: Record<string, number>;
+}
+
+export interface DashboardSnapshot {
+  started_at: string;
+  generated_at: string;
+  uptime_ms: number;
+  fleet: FleetOverviewSnapshot;
+  repos: RepoSnapshot[];
+  priority_work: PriorityWorkItem[];
+  recent_signals: SignalEntry[];
+  pending_confirmations: PendingConfirmationSnapshot[];
+}

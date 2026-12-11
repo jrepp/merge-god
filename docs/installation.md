@@ -16,8 +16,9 @@ order: 2
 | **Git** | Repo operations | With a GitHub remote |
 
 > All dependencies are declared in `package.json` and installed with
-> `npm install`. The dashboard uses `chalk` and an ANSI live-renderer for the
-> TUI; `@octokit/rest` provides the GitHub client; `yaml` parses `config.yaml`.
+> `npm install`. The dashboard serves a React + Vite + Tailwind web UX over
+> Node's built-in HTTP/SSE server; `@octokit/rest` provides the GitHub client;
+> `yaml` parses `config.yaml`.
 
 ### Optional
 

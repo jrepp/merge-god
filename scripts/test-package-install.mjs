@@ -28,6 +28,10 @@ try {
     readFileSync(join(installRoot, "node_modules", "merge-god", "package.json"), "utf8"),
   );
   if (installedPackage.name !== "merge-god") throw new Error("installed package identity is incorrect");
+  const installedUiIndex = join(installRoot, "node_modules", "merge-god", "packages", "dashboard-ui", "dist", "index.html");
+  if (!readFileSync(installedUiIndex, "utf8").includes("merge-god")) {
+    throw new Error("installed package is missing built web dashboard assets");
+  }
   execFileSync(command, ["--db", join(temporaryRoot, "missing.db"), "status"], {
     cwd: temporaryRoot,
     stdio: "pipe",

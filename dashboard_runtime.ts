@@ -1,0 +1,1495 @@
+/**
+ * Headless runtime & orchestration layer for the merge-god web dashboard.
+ *
+ * Manages repository monitors (`pr-loop.ts` subprocesses or striped worker
+ * concurrency), processes NDJSON event streams in real time, persists state to
+ * SQLite (`AppStore` + `SyncStore`), handles confirmation responses, and emits
+ * change notifications consumed by the SSE web server.
+ */
+
+import { spawn, type ChildProcess } from "node:child_process";
+import {
+  accessSync,
+  closeSync,
+  constants as fsConstants,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
+import type { Stats } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
+import * as readline from "node:readline/promises";
+import YAML from "yaml";
+
+import { AppStore, DatabaseError as AppDatabaseError } from "./app_store";
+import { SyncStore, DatabaseError as SyncDatabaseError } from "@merge-god/github-sync";
+import { dashboardContextSummaryFromEvent } from "./dashboard_event_model";
+import {
+  buildDashboardSnapshot,
+  buildRepoStateSummary,
+  buildWorkflowSnapshotDto,
+  isProblemRepoSnapshot,
+  statusKeyOf,
+  type AgentInvocationSnapshot,
+  type AgentObservationSnapshot,
+  type DashboardSnapshot,
+  type PendingConfirmationSnapshot,
+  type PrQueueSnapshot,
+  type ProcessingPrSnapshot,
+  type RepoSnapshot,
+  type RepoStatsSnapshot,
+  type WorkflowStateSnapshotDto,
+} from "./dashboard_projections";
+import { prQueueInfoFromPullRequest, prQueueInfoFromRecord, type PrQueueDisplayInfo } from "./pr_queue_display_model";
+import { operatorConfigSchema } from "./schemas/config";
+import { ExecutionPolicy } from "./execution_policy";
+import {
+  PRState,
+  getBranchesWithPRs,
+  getProcessingMode,
+  repositoryStateSummary,
+  type RepositoryState,
+} from "./models";
+import { StateTracker, StateTrackerError } from "./state_tracker";
+import { stripeRepos } from "./worker_pool";
+
+export interface DbStores {
+  syncStore: SyncStore;
+  appStore: AppStore;
+}
+
+export function isDbError(e: unknown): boolean {
+  return e instanceof AppDatabaseError || e instanceof SyncDatabaseError;
+}
+
+const WIP_LABELS = new Set(["wip", "work-in-process", "work in process"]);
+const ERROR_TRUNCATE_LENGTH = 100;
+export const DEFAULT_DB_PATH = "merge-god-state.db";
+
+function errMsg(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+function asRecord(v: unknown): Record<string, unknown> {
+  return typeof v === "object" && v !== null ? (v as Record<string, unknown>) : {};
+}
+
+function asArray(v: unknown): unknown[] {
+  return Array.isArray(v) ? v : [];
+}
+
+function toNum(v: unknown, dflt = 0): number {
+  return typeof v === "number" && Number.isFinite(v) ? v : dflt;
+}
+
+function toStr(v: unknown, dflt = ""): string {
+  return typeof v === "string" ? v : dflt;
+}
+
+function truncate(s: string, len: number): string {
+  return s.length <= len ? s : s.slice(0, len);
+}
+
+function conciseFailureText(v: unknown): string {
+  if (typeof v !== "string") return "";
+  return v.trim().replace(/\s+/g, " ");
+}
+
+export function processFailureReason(data: Record<string, unknown>): string {
+  const result = asRecord(data["result"]);
+  const candidates = [
+    data["reason"],
+    result["error"],
+    result["summary"],
+    data["stderr"],
+    data["stdout"],
+  ];
+  const detail = candidates.map(conciseFailureText).find(Boolean);
+  const returncode = toNum(data["returncode"], 0);
+  if (returncode !== 0 && detail && !detail.startsWith(`pi exited ${returncode}:`)) {
+    return `pi exited ${returncode}: ${detail}`;
+  }
+  if (returncode !== 0) return `pi exited ${returncode}`;
+  return detail || "unknown";
+}
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function toDate(v: unknown): Date {
+  if (v instanceof Date) return v;
+  if (typeof v === "string") {
+    const d = new Date(v);
+    if (!Number.isNaN(d.getTime())) return d;
+  }
+  return new Date(0);
+}
+
+function setsIntersect<T>(a: Set<T>, b: Set<T>): boolean {
+  for (const v of a) if (b.has(v)) return true;
+  return false;
+}
+
+export class BoundedArray<T> {
+  private readonly items: T[] = [];
+  readonly maxlen: number;
+
+  constructor(maxlen: number) {
+    this.maxlen = maxlen;
+  }
+
+  append(item: T): void {
+    this.items.push(item);
+    while (this.items.length > this.maxlen) this.items.shift();
+  }
+
+  clear(): void {
+    this.items.length = 0;
+  }
+
+  get length(): number {
+    return this.items.length;
+  }
+
+  toArray(): T[] {
+    return [...this.items];
+  }
+
+  sliceLast(n: number): T[] {
+    return this.items.slice(Math.max(0, this.items.length - n));
+  }
+}
+
+export class AgentInvocation {
+  pr_number: number | null;
+  mode: string;
+  prompt: string;
+  prompt_size: number;
+  timestamp: Date;
+  result: Record<string, unknown>;
+  duration: number | null;
+  success: boolean | null;
+
+  constructor(opts: {
+    pr_number: number | null;
+    mode: string;
+    prompt: string;
+    prompt_size: number;
+    timestamp: Date;
+    result?: Record<string, unknown>;
+    duration?: number | null;
+    success?: boolean | null;
+  }) {
+    this.pr_number = opts.pr_number;
+    this.mode = opts.mode;
+    this.prompt = opts.prompt;
+    this.prompt_size = opts.prompt_size;
+    this.timestamp = opts.timestamp;
+    this.result = opts.result ?? {};
+    this.duration = opts.duration ?? null;
+    this.success = opts.success ?? null;
+  }
+
+  toSnapshot(): AgentInvocationSnapshot {
+    const result = asRecord(this.result);
+    const rc = result["returncode"];
+    return {
+      pr_number: this.pr_number,
+      mode: this.mode,
+      prompt: this.prompt.slice(0, 500),
+      prompt_size: this.prompt_size,
+      timestamp: this.timestamp.toISOString(),
+      duration: this.duration,
+      success: this.success,
+      returncode: typeof rc === "number" ? rc : null,
+      stdout: toStr(result["stdout"]).slice(0, 4000),
+      stderr: toStr(result["stderr"]).slice(0, 4000),
+    };
+  }
+}
+
+export class LogWriter {
+  readonly logFilePath: string | null;
+  private fd: number | null = null;
+
+  constructor(logFilePath: string | null = null) {
+    this.logFilePath = logFilePath;
+    if (logFilePath) {
+      try {
+        this.fd = openSync(logFilePath, "a");
+        this.writeSeparator();
+        this.log(`=== Dashboard started at ${nowIso()} ===`);
+      } catch (e) {
+        console.error(`Warning: Could not open log file ${logFilePath}: ${errMsg(e)}`);
+      }
+    }
+  }
+
+  private writeSeparator(): void {
+    if (this.fd !== null) writeSync(this.fd, "\n" + "=".repeat(80) + "\n");
+  }
+
+  log(message: string): void {
+    if (this.fd !== null) writeSync(this.fd, `[${nowIso()}] ${message}\n`);
+  }
+
+  logJson(event: Record<string, unknown>): void {
+    if (this.fd !== null) writeSync(this.fd, JSON.stringify(event) + "\n");
+  }
+
+  close(): void {
+    if (this.fd !== null) {
+      this.log(`=== Dashboard stopped at ${nowIso()} ===`);
+      this.writeSeparator();
+      closeSync(this.fd);
+      this.fd = null;
+    }
+  }
+}
+
+export interface RepoMonitorChangeEvent {
+  type: "state" | "confirmation" | "log";
+  repoName: string;
+}
+
+export class RepoMonitor {
+  readonly config: Record<string, unknown>;
+  readonly scriptPath: string;
+  readonly doormatConfig: Record<string, unknown>;
+  readonly logWriter: LogWriter | null;
+  readonly db: DbStores | null;
+  readonly dbPath: string | null;
+  readonly name: string;
+  readonly path: string;
+  readonly repo: string | null;
+  readonly enabled: boolean;
+  readonly watchIssues: boolean;
+  readonly interactive: boolean;
+  private readonly onChange: ((event: RepoMonitorChangeEvent) => void) | null;
+
+  process: ChildProcess | null = null;
+  status = "idle";
+  current_pr: string | null = null;
+  current_action: string | null = null;
+  last_update: Date | null = null;
+  logs = new BoundedArray<string>(200);
+  pending_confirmation: PendingConfirmationSnapshot | null = null;
+  stats: RepoStatsSnapshot = { prs_processed: 0, successes: 0, failures: 0, iteration: 0 };
+
+  stateTracker: StateTracker | null = null;
+  repoState: RepositoryState | null = null;
+  stateLoadError: string | null = null;
+  stateLoading = false;
+  stateLoaded = false;
+
+  prQueue: PrQueueSnapshot = { for_review: [], for_landing: [], untagged: [] };
+  processingPR: ProcessingPrSnapshot | null = null;
+  currentProcessingId: number | null = null;
+
+  agentHistory = new BoundedArray<AgentInvocation>(50);
+  currentAgentInvocation: AgentInvocation | null = null;
+  agentObservations = new BoundedArray<AgentObservationSnapshot>(50);
+  agentRunning = false;
+  workflowSnapshot: WorkflowStateSnapshotDto | null = null;
+  workflowStateError: string | null = null;
+
+  private lineBuffer = "";
+  private exited = false;
+  private exitCode: number | null = null;
+
+  constructor(opts: {
+    repoConfig: Record<string, unknown>;
+    scriptPath: string;
+    doormatConfig?: Record<string, unknown>;
+    logWriter?: LogWriter | null;
+    db?: DbStores | null;
+    dbPath?: string | null;
+    onChange?: ((event: RepoMonitorChangeEvent) => void) | null;
+  }) {
+    this.config = opts.repoConfig;
+    this.scriptPath = opts.scriptPath;
+    this.doormatConfig = opts.doormatConfig ?? {};
+    this.logWriter = opts.logWriter ?? null;
+    this.db = opts.db ?? null;
+    this.dbPath = opts.dbPath ?? null;
+    this.onChange = opts.onChange ?? null;
+    this.name = toStr(opts.repoConfig["name"], "Unknown");
+    this.path = toStr(opts.repoConfig["path"], "");
+    this.repo = typeof opts.repoConfig["repo"] === "string" ? toStr(opts.repoConfig["repo"]) : null;
+    this.enabled = opts.repoConfig["enabled"] !== false;
+    this.watchIssues = Boolean(opts.repoConfig["watch_issues"]);
+    this.interactive = opts.repoConfig["interactive"] !== false;
+
+    if (this.db) {
+      this.recoverStateFromDb();
+      this.loadAgentHistoryFromDb();
+      this.refreshWorkflowSnapshot();
+    }
+  }
+
+  private emit(type: RepoMonitorChangeEvent["type"] = "state"): void {
+    this.onChange?.({ type, repoName: this.name });
+  }
+
+  private appendLog(line: string): void {
+    this.logs.append(line);
+    this.emit("log");
+  }
+
+  private recoverStateFromDb(): void {
+    if (!this.db) return;
+    try {
+      void this.db.syncStore.saveRepository(this.name, this.path).catch((e) => {
+        if (isDbError(e)) {
+          this.appendLog(`Warning: Failed to save repository: ${errMsg(e).slice(0, ERROR_TRUNCATE_LENGTH)}`);
+        }
+      });
+      const prevState = this.db.appStore.getDashboardState(this.name);
+      if (prevState) {
+        this.stats.prs_processed = toNum(prevState["prs_processed"]);
+        this.stats.successes = toNum(prevState["successes"]);
+        this.stats.failures = toNum(prevState["failures"]);
+        this.stats.iteration = toNum(prevState["iteration"]);
+        this.logs.append(`Recovered state: ${this.stats.prs_processed} PRs processed`);
+      }
+    } catch (e) {
+      if (isDbError(e)) {
+        this.logs.append(`Warning: Failed to recover state: ${errMsg(e).slice(0, ERROR_TRUNCATE_LENGTH)}`);
+      }
+    }
+  }
+
+  loadAgentHistoryFromDb(): boolean {
+    if (!this.db) return false;
+    try {
+      const history = this.db.appStore.getProcessingHistory(this.name, null, 50);
+      this.agentHistory.clear();
+      for (const record of history.slice().reverse()) {
+        if (record["completed_at"]) {
+          const metadata = asRecord(record["metadata"]);
+          const prNumber = toNum(record["pr_number"]);
+          const invocation = new AgentInvocation({
+            pr_number: prNumber,
+            mode: toStr(record["action_type"]),
+            prompt: toStr(metadata["title"], `PR #${prNumber}`),
+            prompt_size: 0,
+            timestamp: toDate(record["started_at"]),
+          });
+          invocation.success = Boolean(record["success"]);
+          invocation.duration = (record["duration_seconds"] as number | null) ?? null;
+          invocation.result = {
+            returncode: invocation.success ? 0 : 1,
+            stdout: invocation.success ? "" : toStr(record["error_message"]),
+            stderr: !invocation.success ? toStr(record["error_message"]) : "",
+          };
+          this.agentHistory.append(invocation);
+        }
+      }
+      return true;
+    } catch (e) {
+      if (isDbError(e)) {
+        this.appendLog(`Warning: Failed to load agent history: ${errMsg(e).slice(0, ERROR_TRUNCATE_LENGTH)}`);
+      }
+      return false;
+    }
+  }
+
+  refreshWorkflowSnapshot(): void {
+    if (!this.db) return;
+    try {
+      const state = this.db.appStore.getLatestTrajectoryStateForRepo(this.name, this.path || null);
+      this.workflowSnapshot = state ? buildWorkflowSnapshotDto(state) : null;
+      this.workflowStateError = null;
+    } catch (e) {
+      this.workflowSnapshot = null;
+      this.workflowStateError = errMsg(e).slice(0, ERROR_TRUNCATE_LENGTH);
+    }
+  }
+
+  private persistState(): void {
+    if (!this.db) return;
+    try {
+      this.db.appStore.saveDashboardState(
+        this.name,
+        this.status,
+        this.stats as unknown as Record<string, unknown>,
+        this.processingPR && typeof this.processingPR.number === "number" ? this.processingPR.number : null,
+        {
+          pr_queue_sizes: {
+            for_review: this.prQueue.for_review.length,
+            for_landing: this.prQueue.for_landing.length,
+            untagged: this.prQueue.untagged.length,
+          },
+        },
+      );
+      if (this.repoState) {
+        void this.db.syncStore.saveRepositoryState(this.name, this.repoState).catch((e) => {
+          if (isDbError(e)) {
+            this.appendLog(`Warning: Failed to save repository state: ${errMsg(e).slice(0, ERROR_TRUNCATE_LENGTH)}`);
+          }
+        });
+      }
+    } catch (e) {
+      if (isDbError(e)) {
+        this.appendLog(`Warning: Failed to persist state: ${errMsg(e).slice(0, ERROR_TRUNCATE_LENGTH)}`);
+      }
+    }
+  }
+
+  loadDoormatCredentials(): boolean {
+    try {
+      const check = new ExecutionPolicy().runCommandSync("which", ["doormat"], { timeoutMs: 5000 });
+      if (check.status !== 0) return true;
+
+      const timeout = toNum(this.doormatConfig["timeout"], 30);
+      const doormatCommands: string[][] =
+        this.doormatConfig["command"] !== undefined
+          ? [[toStr(this.doormatConfig["command"])]]
+          : [["doormat"], ["doormat", "login"], ["doormat", "aws", "login"], ["doormat", "exec"]];
+
+      this.appendLog("Loading doormat credentials...");
+      for (const cmd of doormatCommands) {
+        try {
+          const result = new ExecutionPolicy().runCommandSync(cmd[0] ?? "", cmd.slice(1), {
+            timeoutMs: timeout * 1000,
+          });
+          if (result.status === 0) {
+            this.appendLog(`Doormat credentials loaded (${cmd.join(" ")})`);
+            return true;
+          }
+        } catch {
+          // try next command
+        }
+      }
+      this.appendLog("Warning: Could not load doormat credentials; continuing...");
+      return true;
+    } catch (e) {
+      this.appendLog(`Warning: Doormat error: ${errMsg(e).slice(0, ERROR_TRUNCATE_LENGTH)}`);
+      return true;
+    }
+  }
+
+  populatePrQueueFromState(force: boolean): void {
+    if (!this.repoState) return;
+    const existingCount =
+      this.prQueue.for_review.length +
+      this.prQueue.for_landing.length +
+      this.prQueue.untagged.length;
+    if (!force && existingCount > 0) return;
+
+    const branchesWithPRs = getBranchesWithPRs(this.repoState);
+    const forReview: PrQueueDisplayInfo[] = [];
+    const forLanding: PrQueueDisplayInfo[] = [];
+    const untagged: PrQueueDisplayInfo[] = [];
+
+    for (const branchState of branchesWithPRs) {
+      const pr = branchState.pr;
+      if (!pr || pr.state !== PRState.OPEN || pr.draft) continue;
+      const labelsLower = new Set(pr.labels.map((l) => l.toLowerCase()));
+      if (setsIntersect(labelsLower, WIP_LABELS) || labelsLower.has("duplicate")) continue;
+
+      const prInfo = prQueueInfoFromPullRequest(pr);
+      const mode = getProcessingMode(pr);
+      if (mode === "for-review") forReview.push(prInfo);
+      else if (mode === "for-landing") forLanding.push(prInfo);
+      else untagged.push(prInfo);
+    }
+
+    const cmp = (a: PrQueueDisplayInfo, b: PrQueueDisplayInfo): number => {
+      if (a.ci_failing !== b.ci_failing) return a.ci_failing ? -1 : 1;
+      return a.number - b.number;
+    };
+    forReview.sort(cmp);
+    forLanding.sort(cmp);
+    untagged.sort((a, b) => a.number - b.number);
+
+    this.prQueue = { for_review: forReview, for_landing: forLanding, untagged };
+    this.emit("state");
+  }
+
+  async initializeStateTracker(): Promise<boolean> {
+    if (!this.enabled) return false;
+    this.stateLoading = true;
+    this.emit("state");
+    const startTime = Date.now();
+    try {
+      this.appendLog("Initializing state tracker...");
+      this.stateTracker = new StateTracker(this.path);
+      this.repoState = await this.stateTracker.buildRepositoryState({
+        fetchFirst: false,
+        includeClosedPRs: false,
+      });
+      const summary = repositoryStateSummary(this.repoState);
+      this.populatePrQueueFromState(false);
+
+      const elapsed = (Date.now() - startTime) / 1000;
+      this.appendLog(
+        `State loaded in ${elapsed.toFixed(1)}s: ${summary["total_branches"]} branches, ${summary["branches_with_prs"]} with PRs`,
+      );
+      this.logWriter?.logJson({
+        event: "repo_state_initialized",
+        repo: this.name,
+        data: summary,
+        elapsed_seconds: elapsed,
+      });
+
+      this.stateLoaded = true;
+      this.stateLoading = false;
+      this.stateLoadError = null;
+      this.emit("state");
+      return true;
+    } catch (e) {
+      const elapsed = (Date.now() - startTime) / 1000;
+      const errorMsg = `Failed to initialize state tracker: ${errMsg(e).slice(0, ERROR_TRUNCATE_LENGTH)}`;
+      this.appendLog(`Warning: ${errorMsg}`);
+      this.stateLoadError = errorMsg;
+      this.stateLoading = false;
+      this.stateLoaded = false;
+      this.logWriter?.logJson({
+        event: "repo_state_error",
+        repo: this.name,
+        error: errMsg(e),
+        elapsed_seconds: elapsed,
+      });
+      this.emit("state");
+      return false;
+    }
+  }
+
+  async refreshRepositoryState(fetchFirst = false): Promise<boolean> {
+    if (!this.stateTracker) return this.initializeStateTracker();
+    this.stateLoading = true;
+    this.emit("state");
+    try {
+      this.repoState = await this.stateTracker.buildRepositoryState({
+        fetchFirst,
+        includeClosedPRs: false,
+      });
+      this.populatePrQueueFromState(true);
+      this.refreshWorkflowSnapshot();
+      this.stateLoading = false;
+      this.stateLoaded = true;
+      this.stateLoadError = null;
+      this.emit("state");
+      return true;
+    } catch (e) {
+      this.stateLoading = false;
+      if (e instanceof StateTrackerError) {
+        this.stateLoadError = errMsg(e).slice(0, ERROR_TRUNCATE_LENGTH);
+        this.appendLog(`Warning: State refresh failed: ${this.stateLoadError}`);
+      }
+      this.emit("state");
+      return false;
+    }
+  }
+
+  start(extraArgs: string[] = []): boolean {
+    if (!this.enabled) {
+      this.status = "disabled";
+      this.emit("state");
+      return false;
+    }
+    if (this.process && !this.exited) return true;
+
+    this.exited = false;
+    this.exitCode = null;
+    this.appendLog("Loading branch/PR state in background...");
+    void this.initializeStateTracker();
+    this.loadDoormatCredentials();
+
+    try {
+      const args = ["--import", "tsx", this.scriptPath, this.path];
+      if (this.repo) args.push("--repo", this.repo);
+      if (this.dbPath) args.push("--db", this.dbPath);
+      if (this.watchIssues) args.push("--watch-issues");
+      if (this.interactive) args.push("--interactive");
+      args.push(...extraArgs);
+
+      const child = spawn(process.execPath, args, {
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      this.process = child;
+      child.stdout?.setEncoding("utf8");
+      child.stderr?.setEncoding("utf8");
+      child.stdout?.on("data", (data: string) => this.onChildData(data));
+      child.stderr?.on("data", (data: string) => this.onChildData(data));
+      child.on("exit", (code) => {
+        this.exited = true;
+        this.exitCode = code;
+        if (this.status !== "stopped") {
+          this.status = code === 0 ? "idle" : "crashed";
+          if (code !== 0) {
+            this.appendLog(`Process exited unexpectedly (exit code: ${code ?? "?"})`);
+          }
+        }
+        this.emit("state");
+      });
+
+      this.status = "starting";
+      this.appendLog(`Starting pr-loop.ts for ${this.name}`);
+      this.emit("state");
+      return true;
+    } catch (e) {
+      const errorMsg = errMsg(e).slice(0, ERROR_TRUNCATE_LENGTH);
+      this.status = `error: ${errorMsg}`;
+      this.appendLog(`CRITICAL: Failed to start: ${errorMsg}`);
+      this.emit("state");
+      return false;
+    }
+  }
+
+  /** Run a single bounded pr-loop pass (used by internal worker-pool mode). */
+  runBoundedPass(): Promise<number> {
+    if (!this.enabled) {
+      this.status = "disabled";
+      return Promise.resolve(0);
+    }
+    return new Promise((resolvePass) => {
+      const args = ["--import", "tsx", this.scriptPath, this.path, "--max-iterations", "1"];
+      if (this.repo) args.push("--repo", this.repo);
+      if (this.dbPath) args.push("--db", this.dbPath);
+      if (this.watchIssues) args.push("--watch-issues");
+      if (this.interactive) args.push("--interactive");
+
+      this.exited = false;
+      this.exitCode = null;
+      this.status = "starting";
+      this.emit("state");
+
+      const child = spawn(process.execPath, args, {
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      this.process = child;
+      child.stdout?.setEncoding("utf8");
+      child.stderr?.setEncoding("utf8");
+      child.stdout?.on("data", (data: string) => this.onChildData(data));
+      child.stderr?.on("data", (data: string) => this.onChildData(data));
+      child.on("exit", (code) => {
+        this.exited = true;
+        this.exitCode = code;
+        this.process = null;
+        if (this.status !== "stopped") {
+          this.status = code === 0 ? "idle" : "error";
+        }
+        this.refreshWorkflowSnapshot();
+        this.emit("state");
+        resolvePass(code ?? 1);
+      });
+      child.on("error", () => {
+        this.exited = true;
+        this.process = null;
+        this.status = "error";
+        this.emit("state");
+        resolvePass(1);
+      });
+    });
+  }
+
+  private onChildData(data: string): void {
+    this.lineBuffer += data;
+    let idx: number;
+    while ((idx = this.lineBuffer.indexOf("\n")) >= 0) {
+      const line = this.lineBuffer.slice(0, idx).trim();
+      this.lineBuffer = this.lineBuffer.slice(idx + 1);
+      if (!line) continue;
+      try {
+        const event = JSON.parse(line) as Record<string, unknown>;
+        this.processEvent(event);
+      } catch {
+        this.appendLog(line);
+      }
+    }
+  }
+
+  sendConfirmationResponse(approved: boolean): boolean {
+    if (!this.process || !this.process.stdin) {
+      this.pending_confirmation = null;
+      this.emit("confirmation");
+      return false;
+    }
+    try {
+      this.process.stdin.write(JSON.stringify({ approved }) + "\n");
+      this.pending_confirmation = null;
+      this.appendLog(approved ? "Confirmation approved via web UI" : "Confirmation declined via web UI");
+      this.emit("confirmation");
+      return true;
+    } catch (e) {
+      this.appendLog(`Warning: Error sending confirmation: ${errMsg(e).slice(0, ERROR_TRUNCATE_LENGTH)}`);
+      return false;
+    }
+  }
+
+  stop(): void {
+    this.status = "stopped";
+    if (this.process && !this.exited) {
+      const proc = this.process;
+      try {
+        proc.kill("SIGTERM");
+      } catch {
+        // ignore
+      }
+      setTimeout(() => {
+        if (!proc.killed) {
+          try {
+            proc.kill("SIGKILL");
+          } catch {
+            // ignore
+          }
+        }
+      }, 5000).unref();
+    }
+    this.emit("state");
+  }
+
+  processEvent(event: Record<string, unknown>): void {
+    this.last_update = new Date();
+    const eventType = toStr(event["event"]);
+    const data = asRecord(event["data"]);
+
+    this.logWriter?.logJson({ ...event, repo: this.name });
+
+    if (eventType === "startup") {
+      this.status = "running";
+      this.logs.append(`Started monitoring ${this.name}`);
+    } else if (eventType === "iteration") {
+      this.handleIteration(data);
+    } else if (eventType === "fetch_prs") {
+      this.handleFetchPrs(data);
+    } else if (eventType === "process_pr") {
+      this.handleProcessPr(data);
+    } else if (eventType === "agent_action") {
+      this.handleAgentAction(data);
+    } else if (eventType === "agent_observation") {
+      this.handleAgentObservation(data);
+    } else if (eventType === "git_ops") {
+      this.handleGitOpsEvent(data);
+    } else if (eventType === "metric") {
+      this.handleMetricEvent(data);
+    } else if (eventType === "agent_progress") {
+      const current = toNum(data["current"]);
+      const total = toNum(data["total"]);
+      const percentage = toNum(data["percentage"]);
+      this.current_action = `Progress: ${current}/${total} (${Math.round(percentage)}%)`;
+    } else if (eventType === "agent_error") {
+      this.handleAgentError(data);
+    } else if (eventType === "agent_retry") {
+      const retryAttempt = toNum(data["retry_attempt"]);
+      const maxRetries = toNum(data["max_retries"], 3);
+      const backoffSeconds = toNum(data["backoff_seconds"]);
+      this.logs.append(`Retry ${retryAttempt}/${maxRetries} (waiting ${backoffSeconds}s)`);
+      this.current_action = `Retrying (${retryAttempt}/${maxRetries})...`;
+    } else if (eventType === "notification") {
+      if (toStr(data["action"]) === "sent") {
+        this.logs.append(`Notification: ${toStr(data["title"])}`);
+      }
+    } else if (eventType === "sync_repo") {
+      if (toStr(data["action"]) === "start") this.current_action = "Syncing repository";
+      else if (toStr(data["action"]) === "complete") this.current_action = null;
+    } else if (eventType === "gather_pr_context") {
+      this.handleGatherPrContext(data);
+    } else if (eventType === "request_confirmation") {
+      const actionType = toStr(data["action_type"], "unknown");
+      const description = toStr(data["description"], "Perform action");
+      const prRaw = data["pr_number"];
+      const prNumber = typeof prRaw === "number" || typeof prRaw === "string" ? prRaw : null;
+      this.pending_confirmation = {
+        repo_name: this.name,
+        action_type: actionType,
+        description,
+        pr_number: prNumber,
+        details: asRecord(data["details"]),
+        requested_at: nowIso(),
+      };
+      this.current_action = `Awaiting confirmation: ${description}`;
+      this.logs.append(`Confirmation needed: ${actionType} - ${description}`);
+      this.emit("confirmation");
+      return;
+    }
+    this.emit("state");
+  }
+
+  private handleIteration(data: Record<string, unknown>): void {
+    const action = toStr(data["action"]);
+    this.stats.iteration = toNum(data["number"]);
+    if (action === "start") {
+      this.status = "scanning";
+      this.current_action = "Scanning for PRs";
+    } else if (action === "prs_categorized") {
+      const forReview = toNum(data["for_review"]);
+      const forLanding = toNum(data["for_landing"]);
+      const untagged = toNum(data["untagged"]);
+      this.logs.append(
+        `Found ${forReview + forLanding} PRs (review:${forReview}, landing:${forLanding}, skip:${untagged})`,
+      );
+      const prDetails = asRecord(data["pr_details"]);
+      if (Object.keys(prDetails).length > 0) {
+        this.prQueue = {
+          for_review: asArray(prDetails["for_review"]).map((pr) => prQueueInfoFromRecord(pr)),
+          for_landing: asArray(prDetails["for_landing"]).map((pr) => prQueueInfoFromRecord(pr)),
+          untagged: asArray(prDetails["untagged"]).map((pr) => prQueueInfoFromRecord(pr)),
+        };
+      }
+    } else if (action === "complete") {
+      this.status = "idle";
+      this.current_pr = null;
+      this.current_action = "Waiting for next cycle";
+    }
+  }
+
+  private handleFetchPrs(data: Record<string, unknown>): void {
+    const action = toStr(data["action"]);
+    if (action === "skip_draft") {
+      this.logs.append(`Skipped draft: PR #${data["pr_number"] ?? "?"} - ${truncate(toStr(data["title"]), 50)}`);
+    } else if (action === "skip_wip") {
+      this.logs.append(
+        `Skipped WIP: PR #${data["pr_number"] ?? "?"} - ${truncate(toStr(data["title"]), 50)} (label: ${toStr(data["wip_label"], "wip")})`,
+      );
+    }
+  }
+
+  private handleProcessPr(data: Record<string, unknown>): void {
+    const action = toStr(data["action"]);
+    const prNumberRaw = data["pr_number"];
+    const prNumber: number | string =
+      typeof prNumberRaw === "number" ? prNumberRaw : toStr(prNumberRaw, "?");
+
+    if (action === "start") {
+      this.current_pr = `PR #${prNumber}`;
+      this.status = "processing";
+      const title = toStr(data["title"]);
+      const mode = toStr(data["mode"], toStr(data["head_branch"]));
+      const headBranch = toStr(data["head_branch"]);
+      const baseBranch = toStr(data["base_branch"]);
+      this.processingPR = {
+        number: prNumber,
+        title,
+        mode,
+        head_branch: headBranch,
+        base_branch: baseBranch,
+        started_at: nowIso(),
+      };
+      this.current_action = `Processing ${truncate(title, 50)}... (mode: ${mode})`;
+      this.logs.append(`PR #${prNumber} started (${mode}): ${truncate(title, 60)}`);
+      if (this.db) {
+        try {
+          this.currentProcessingId = this.db.appStore.recordProcessingStart(
+            this.name,
+            toNum(prNumber),
+            mode,
+            { title, head_branch: headBranch, base_branch: baseBranch },
+          );
+        } catch (e) {
+          if (isDbError(e)) {
+            this.logs.append(`Warning: DB error: ${errMsg(e).slice(0, ERROR_TRUNCATE_LENGTH)}`);
+          }
+        }
+      }
+    } else if (
+      action === "gathering_context" ||
+      action === "building_context" ||
+      action === "initializing_agent"
+    ) {
+      const phase = toStr(data["phase"]);
+      const phaseName = toStr(data["phase_name"]);
+      this.current_action = `[${phase}] ${phaseName}...`;
+      this.logs.append(`[${phase}] ${phaseName}...`);
+    } else if (action === "context_gathered") {
+      this.logs.append(`[${toStr(data["phase"])}] Context gathered`);
+    } else if (action === "context_built") {
+      this.logs.append(`[${toStr(data["phase"])}] Context ready`);
+    } else if (action === "agent_initialized") {
+      this.logs.append(`[${toStr(data["phase"])}] Agent ready (model: ${toStr(data["model"], "unknown")})`);
+    } else if (action === "agent_processing") {
+      const phase = toStr(data["phase"]);
+      const phaseName = toStr(data["phase_name"], "Processing");
+      this.current_action = `[${phase}] ${phaseName}...`;
+      this.logs.append(`[${phase}] ${phaseName}...`);
+      this.agentRunning = true;
+      if (this.processingPR) {
+        const prNum = this.processingPR.number;
+        this.currentAgentInvocation = new AgentInvocation({
+          pr_number: typeof prNum === "number" ? prNum : null,
+          mode: this.processingPR.mode,
+          prompt: `Processing PR #${prNum}`,
+          prompt_size: 0,
+          timestamp: new Date(),
+        });
+      }
+    } else if (action === "prompt_generated") {
+      const promptSize = toNum(data["prompt_size"]);
+      this.current_action = `Prompt generated (${promptSize} chars), starting agent...`;
+    } else if (action === "running_bob") {
+      this.current_action = "Running agent to process PR...";
+      this.agentRunning = true;
+    } else if (action === "bob_complete") {
+      const returncode = toNum(data["returncode"], -1);
+      const stdout = toStr(data["stdout"]);
+      const stderr = toStr(data["stderr"]);
+      this.current_action =
+        returncode === 0
+          ? "Agent completed successfully"
+          : `Agent completed with errors (code: ${returncode})`;
+      this.agentRunning = false;
+      if (this.currentAgentInvocation) {
+        this.currentAgentInvocation.result = { returncode, stdout, stderr };
+        this.currentAgentInvocation.success = returncode === 0;
+        this.currentAgentInvocation.duration =
+          (Date.now() - this.currentAgentInvocation.timestamp.getTime()) / 1000;
+        this.agentHistory.append(this.currentAgentInvocation);
+        this.currentAgentInvocation = null;
+      }
+    } else if (action === "review_pass_start") {
+      this.current_action = "Starting second pass for code review...";
+    } else if (action === "complete") {
+      const success = Boolean(data["success"]);
+      const duration = toNum(data["duration"]);
+      const tasksTotal = toNum(data["tasks_total"]);
+      const tasksCompleted = toNum(data["tasks_completed"]);
+      const actionsTaken = toNum(data["actions_taken"]);
+      if (success) {
+        this.stats.successes += 1;
+        this.logs.append(
+          `Completed PR #${prNumber} in ${duration.toFixed(1)}s (${tasksCompleted}/${tasksTotal} tasks, ${actionsTaken} actions)`,
+        );
+      } else {
+        this.stats.failures += 1;
+        const reason = processFailureReason(data);
+        this.logs.append(`Failed PR #${prNumber}: ${truncate(reason, 180)} (after ${duration.toFixed(1)}s)`);
+      }
+      this.stats.prs_processed += 1;
+      if (this.db && this.currentProcessingId !== null) {
+        try {
+          this.db.appStore.recordProcessingComplete(
+            this.currentProcessingId,
+            success,
+            success ? null : processFailureReason(data),
+          );
+        } catch (e) {
+          if (isDbError(e)) {
+            this.logs.append(`Warning: DB error: ${errMsg(e).slice(0, ERROR_TRUNCATE_LENGTH)}`);
+          }
+        }
+      }
+      this.persistState();
+      this.processingPR = null;
+      this.current_action = null;
+      this.currentProcessingId = null;
+    }
+  }
+
+  private handleAgentAction(data: Record<string, unknown>): void {
+    const actionType = toStr(data["action_type"], "unknown");
+    const target = toStr(data["target"]);
+    const status = toStr(data["status"]);
+    const actionNumber = toNum(data["action_number"]);
+    if (status === "completed") {
+      this.logs.append(`Action #${actionNumber}: ${actionType} - ${truncate(target, 60)}`);
+      this.current_action = `Completed: ${actionType} - ${truncate(target, 40)}`;
+    } else if (status === "failed") {
+      this.logs.append(`Action #${actionNumber} failed: ${actionType} - ${truncate(target, 60)}`);
+    }
+  }
+
+  private handleAgentObservation(data: Record<string, unknown>): void {
+    const observation: AgentObservationSnapshot = {
+      timestamp: toDate(data["timestamp"]).toISOString(),
+      level: toStr(data["level"], "info"),
+      category: toStr(data["category"], "status"),
+      summary: toStr(data["summary"]),
+      detail: toStr(data["detail"]),
+      needs: asArray(data["needs"]).map((item) => toStr(item)).filter(Boolean),
+      signal_refs: asArray(data["signal_refs"]).map((item) => toStr(item)).filter(Boolean),
+      grounding_refs: asArray(data["grounding_refs"]).map((item) => toStr(item)).filter(Boolean),
+      confidence: typeof data["confidence"] === "number" ? data["confidence"] : null,
+      suggested_next: toStr(data["suggested_next"]),
+    };
+    this.agentObservations.append(observation);
+    this.logs.append(`Agent [${observation.category}]: ${truncate(observation.summary, 100)}`);
+    this.current_action = `${observation.category}: ${truncate(observation.summary, 70)}`;
+  }
+
+  private handleGitOpsEvent(data: Record<string, unknown>): void {
+    const event = toStr(data["event"]);
+    if (event === "git.worktree.created") {
+      this.current_action = "Agent worktree created";
+      this.logs.append(`Worktree: ${toStr(data["path"])}`);
+    } else if (event === "git.worktree.removed") {
+      this.logs.append("Worktree cleaned up");
+    } else if (event === "git.worktree.remove_failed") {
+      this.logs.append(`Worktree cleanup failed: ${truncate(toStr(data["error"]), 80)}`);
+    }
+  }
+
+  private handleMetricEvent(data: Record<string, unknown>): void {
+    const name = toStr(data["name"]);
+    if (name === "git.command.failures" || name === "git.command.errors") {
+      const tags = asRecord(data["tags"]);
+      this.logs.append(`Git metric ${name}: ${toStr(tags["command"], "git")}`);
+    }
+  }
+
+  private handleAgentError(data: Record<string, unknown>): void {
+    const error = toStr(data["error"], "Unknown error");
+    const errorType = toStr(data["error_type"]);
+    const willRetry = Boolean(data["will_retry"]);
+    if (willRetry) {
+      this.logs.append(`Warning: ${errorType}: ${truncate(error, 80)} (retrying ${toNum(data["retry_count"])})`);
+    } else {
+      this.logs.append(`Error: ${errorType}: ${truncate(error, 80)}`);
+    }
+  }
+
+  private handleGatherPrContext(data: Record<string, unknown>): void {
+    const action = toStr(data["action"]);
+    const prNumber = data["pr_number"] ?? "?";
+    if (action === "start") {
+      this.current_action = `Gathering context for PR #${prNumber}...`;
+      this.logs.append("Gathering PR context...");
+    } else if (action === "complete") {
+      const summary = dashboardContextSummaryFromEvent(data);
+      this.logs.append(
+        `Context: ${summary.comments} comments, ${summary.reviewComments} reviews, ${summary.commits} commits, ${summary.files} files`,
+      );
+      if (summary.hasConflicts) this.logs.append("Warning: Merge conflicts detected");
+      if (summary.ciFailed > 0) this.logs.append(`Warning: ${summary.ciFailed} CI checks failing`);
+    }
+  }
+
+  toSnapshot(): RepoSnapshot {
+    const statusKey = statusKeyOf(this.status);
+    const partial = {
+      status_key: statusKey,
+      pending_confirmation: this.pending_confirmation,
+      state_load_error: this.stateLoadError,
+    };
+    return {
+      name: this.name,
+      path: this.path,
+      repo: this.repo,
+      enabled: this.enabled,
+      watch_issues: this.watchIssues,
+      interactive: this.interactive,
+      status: this.status,
+      status_key: statusKey,
+      is_problem: isProblemRepoSnapshot(partial),
+      current_pr: this.current_pr,
+      current_action: this.current_action,
+      last_update: this.last_update ? this.last_update.toISOString() : null,
+      stats: { ...this.stats },
+      pr_queue: {
+        for_review: [...this.prQueue.for_review],
+        for_landing: [...this.prQueue.for_landing],
+        untagged: [...this.prQueue.untagged],
+      },
+      processing_pr: this.processingPR ? { ...this.processingPR } : null,
+      agent_running: this.agentRunning,
+      current_agent_invocation: this.currentAgentInvocation
+        ? this.currentAgentInvocation.toSnapshot()
+        : null,
+      agent_history: this.agentHistory.toArray().map((i) => i.toSnapshot()),
+      agent_observations: this.agentObservations.toArray(),
+      workflow_snapshot: this.workflowSnapshot,
+      workflow_state_error: this.workflowStateError,
+      repo_state_summary: this.repoState ? buildRepoStateSummary(this.repoState) : null,
+      state_loading: this.stateLoading,
+      state_loaded: this.stateLoaded,
+      state_load_error: this.stateLoadError,
+      pending_confirmation: this.pending_confirmation,
+      logs: this.logs.toArray(),
+    };
+  }
+}
+
+export interface RepoValidationResult {
+  name: string;
+  path: string;
+  enabled: boolean;
+  valid: boolean;
+  warnings: string[];
+  errors: string[];
+}
+
+export type SnapshotListener = (snapshot: DashboardSnapshot, reason: string) => void;
+
+export interface DashboardControllerOptions {
+  configPath: string;
+  scriptPath: string;
+  dryRun?: boolean;
+  logWriter?: LogWriter | null;
+  dbPath?: string | null;
+  /** Optional worker pool concurrency limit; when set, repos are striped across N workers behind the scenes. */
+  workers?: number | null;
+  passDelaySeconds?: number;
+}
+
+export class DashboardController {
+  readonly configPath: string;
+  readonly scriptPath: string;
+  readonly dryRun: boolean;
+  readonly logWriter: LogWriter | null;
+  readonly startTime = new Date();
+  readonly workers: number | null;
+  readonly passDelaySeconds: number;
+
+  monitors: RepoMonitor[] = [];
+  db: DbStores | null = null;
+  private dbPath: string | null = null;
+  private readonly listeners = new Set<SnapshotListener>();
+  private running = false;
+  private workflowPollHandle: ReturnType<typeof setInterval> | null = null;
+  private notifyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(opts: DashboardControllerOptions) {
+    this.configPath = opts.configPath;
+    this.scriptPath = opts.scriptPath;
+    this.dryRun = opts.dryRun ?? false;
+    this.logWriter = opts.logWriter ?? null;
+    this.workers = opts.workers ?? null;
+    this.passDelaySeconds = opts.passDelaySeconds ?? 5;
+
+    if (!this.dryRun && opts.dbPath) {
+      try {
+        const resolvedDbPath = resolve(opts.dbPath);
+        const syncStore = new SyncStore(resolvedDbPath);
+        const appStore = new AppStore(resolvedDbPath);
+        this.db = { syncStore, appStore };
+        this.dbPath = resolvedDbPath;
+        this.logWriter?.log(`Database initialized: ${resolvedDbPath}`);
+      } catch (e) {
+        if (isDbError(e)) {
+          this.logWriter?.log(`Warning: Failed to initialize database: ${errMsg(e)}`);
+        }
+      }
+    }
+  }
+
+  async initDb(): Promise<void> {
+    if (!this.db) return;
+    try {
+      await this.db.syncStore.initialize();
+    } catch (e) {
+      if (isDbError(e)) {
+        this.logWriter?.log(`Warning: Failed to initialize sync store: ${errMsg(e)}`);
+      }
+    }
+  }
+
+  subscribe(listener: SnapshotListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private scheduleNotify(reason: string, immediate = false): void {
+    if (this.listeners.size === 0) return;
+    if (immediate) {
+      if (this.notifyTimer) {
+        clearTimeout(this.notifyTimer);
+        this.notifyTimer = null;
+      }
+      const snapshot = this.getSnapshot();
+      for (const listener of this.listeners) listener(snapshot, reason);
+      return;
+    }
+    if (this.notifyTimer) return;
+    this.notifyTimer = setTimeout(() => {
+      this.notifyTimer = null;
+      const snapshot = this.getSnapshot();
+      for (const listener of this.listeners) listener(snapshot, reason);
+    }, 150);
+    this.notifyTimer.unref();
+  }
+
+  loadConfig(): { ok: boolean; error?: string } {
+    let config: unknown;
+    try {
+      config = YAML.parse(readFileSync(this.configPath, "utf8"));
+    } catch (e) {
+      return { ok: false, error: errMsg(e) };
+    }
+
+    const validated = operatorConfigSchema.safeParse(config);
+    if (!validated.success) {
+      return {
+        ok: false,
+        error: `Invalid operator config: ${validated.error.issues[0]?.message ?? "unknown error"}`,
+      };
+    }
+
+    const cfg = asRecord(validated.data);
+    const repos = asArray(cfg["repos"]);
+    if (repos.length === 0) {
+      return { ok: false, error: "'repos' must be a non-empty list" };
+    }
+
+    const doormatConfig = asRecord(cfg["doormat"]);
+    this.monitors = [];
+
+    for (const repoRaw of repos) {
+      const repoConfig = asRecord(repoRaw);
+      if (typeof repoConfig["path"] !== "string") continue;
+      if (typeof repoConfig["name"] !== "string") {
+        repoConfig["name"] = basename(repoConfig["path"]);
+      }
+      if (repoConfig["enabled"] === undefined) repoConfig["enabled"] = true;
+
+      const monitor = new RepoMonitor({
+        repoConfig,
+        scriptPath: this.scriptPath,
+        doormatConfig,
+        logWriter: this.logWriter,
+        db: this.db,
+        dbPath: this.dbPath,
+        onChange: (ev) => {
+          this.scheduleNotify(`${ev.repoName}:${ev.type}`, ev.type === "confirmation");
+        },
+      });
+      this.monitors.push(monitor);
+    }
+
+    if (this.monitors.length === 0) {
+      return { ok: false, error: "No valid repositories found in config" };
+    }
+    return { ok: true };
+  }
+
+  getMonitor(name: string): RepoMonitor | undefined {
+    return this.monitors.find((m) => m.name === name);
+  }
+
+  getSnapshot(): DashboardSnapshot {
+    for (const m of this.monitors) {
+      if (m.enabled) m.refreshWorkflowSnapshot();
+    }
+    return buildDashboardSnapshot(
+      this.startTime,
+      this.monitors.map((m) => m.toSnapshot()),
+    );
+  }
+
+  getRepoSnapshot(name: string): RepoSnapshot | null {
+    const monitor = this.getMonitor(name);
+    if (!monitor) return null;
+    if (monitor.enabled) monitor.refreshWorkflowSnapshot();
+    return monitor.toSnapshot();
+  }
+
+  startAll(): void {
+    this.running = true;
+    const enabled = this.monitors.filter((m) => m.enabled);
+
+    if (this.workers && this.workers > 0) {
+      // Hide striped worker-pool concurrency behind the unified controller + SSE stream.
+      const stripes = stripeRepos(enabled, this.workers);
+      for (const monitor of enabled) {
+        void monitor.initializeStateTracker();
+      }
+      for (const stripe of stripes) {
+        void this.runWorkerStripe(stripe);
+      }
+    } else {
+      for (const monitor of enabled) monitor.start();
+    }
+
+    this.workflowPollHandle = setInterval(() => {
+      if (!this.running) return;
+      this.scheduleNotify("heartbeat");
+    }, 3000);
+    this.workflowPollHandle.unref();
+    this.scheduleNotify("started", true);
+  }
+
+  private async runWorkerStripe(stripe: RepoMonitor[]): Promise<void> {
+    while (this.running && stripe.length > 0) {
+      for (const monitor of stripe) {
+        if (!this.running) return;
+        if (monitor.status === "stopped") continue;
+        await monitor.runBoundedPass();
+        if (!this.running) return;
+        await new Promise((r) => setTimeout(r, this.passDelaySeconds * 1000));
+      }
+    }
+  }
+
+  stopAll(): void {
+    this.running = false;
+    if (this.workflowPollHandle) {
+      clearInterval(this.workflowPollHandle);
+      this.workflowPollHandle = null;
+    }
+    if (this.notifyTimer) {
+      clearTimeout(this.notifyTimer);
+      this.notifyTimer = null;
+    }
+    for (const monitor of this.monitors) monitor.stop();
+  }
+
+  async refreshRepo(name: string, fetchFirst = true): Promise<boolean> {
+    const monitor = this.getMonitor(name);
+    if (!monitor) return false;
+    const ok = await monitor.refreshRepositoryState(fetchFirst);
+    this.scheduleNotify(`${name}:refresh`, true);
+    return ok;
+  }
+
+  async refreshAll(fetchFirst = true): Promise<void> {
+    const enabled = this.monitors.filter((m) => m.enabled);
+    await Promise.all(enabled.map((m) => m.refreshRepositoryState(fetchFirst)));
+    this.scheduleNotify("refresh_all", true);
+  }
+
+  confirmRepo(name: string, approved: boolean): boolean {
+    const monitor = this.getMonitor(name);
+    if (!monitor) return false;
+    const ok = monitor.sendConfirmationResponse(approved);
+    this.scheduleNotify(`${name}:confirmation`, true);
+    return ok;
+  }
+
+  startRepo(name: string): boolean {
+    const monitor = this.getMonitor(name);
+    if (!monitor) return false;
+    const ok = monitor.start();
+    this.scheduleNotify(`${name}:start`, true);
+    return ok;
+  }
+
+  stopRepo(name: string): boolean {
+    const monitor = this.getMonitor(name);
+    if (!monitor) return false;
+    monitor.stop();
+    this.scheduleNotify(`${name}:stop`, true);
+    return true;
+  }
+
+  validateRepo(monitor: RepoMonitor): RepoValidationResult {
+    const result: RepoValidationResult = {
+      name: monitor.name,
+      path: monitor.path,
+      enabled: monitor.enabled,
+      valid: true,
+      warnings: [],
+      errors: [],
+    };
+    if (!monitor.enabled) {
+      result.warnings.push("Repository is disabled");
+      return result;
+    }
+    if (!existsSync(monitor.path)) {
+      result.valid = false;
+      result.errors.push(`Path does not exist: ${monitor.path}`);
+      return result;
+    }
+    let stat: Stats;
+    try {
+      stat = statSync(monitor.path);
+    } catch {
+      result.valid = false;
+      result.errors.push(`Path is not a directory: ${monitor.path}`);
+      return result;
+    }
+    if (!stat.isDirectory()) {
+      result.valid = false;
+      result.errors.push(`Path is not a directory: ${monitor.path}`);
+      return result;
+    }
+    if (!existsSync(resolve(monitor.path, ".git"))) {
+      result.valid = false;
+      result.errors.push("Not a git repository (no .git directory)");
+      return result;
+    }
+    try {
+      new ExecutionPolicy().runCommandSync("gh", ["auth", "status"], {
+        timeoutMs: 5000,
+        stdio: "ignore",
+      });
+    } catch {
+      result.warnings.push("GitHub CLI (gh) may not be authenticated");
+    }
+    return result;
+  }
+
+  performDryRun(): { ok: boolean; results: RepoValidationResult[]; scriptError?: string } {
+    if (this.monitors.length === 0) {
+      return { ok: false, results: [], scriptError: "No repositories configured" };
+    }
+    if (!existsSync(this.scriptPath)) {
+      return { ok: false, results: [], scriptError: `pr-loop.ts not found at ${this.scriptPath}` };
+    }
+    try {
+      const stat = statSync(this.scriptPath);
+      if (!stat.isFile()) {
+        return { ok: false, results: [], scriptError: `${this.scriptPath} is not a file` };
+      }
+      accessSync(this.scriptPath, fsConstants.R_OK);
+    } catch {
+      return { ok: false, results: [], scriptError: `${this.scriptPath} is not readable` };
+    }
+
+    const results = this.monitors.map((m) => this.validateRepo(m));
+    const hasErrors = results.some((r) => r.enabled && !r.valid);
+    return { ok: !hasErrors, results };
+  }
+}
+
+async function confirmAsk(question: string, defaultValue: boolean): Promise<boolean> {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const hint = defaultValue ? "[Y/n]" : "[y/N]";
+    const answer = await rl.question(`${question} ${hint} `);
+    const a = answer.trim().toLowerCase();
+    if (a === "") return defaultValue;
+    return a === "y" || a === "yes";
+  } finally {
+    rl.close();
+  }
+}
+
+async function promptAsk(question: string, defaultValue?: string): Promise<string> {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const suffix = defaultValue !== undefined ? ` (default: ${defaultValue}) ` : " ";
+    const answer = await rl.question(question + suffix);
+    const trimmed = answer.trim();
+    return trimmed || (defaultValue ?? "");
+  } finally {
+    rl.close();
+  }
+}
+
+export async function bootstrapConfig(configPath: string): Promise<boolean> {
+  console.log(`\nNo configuration file found at: ${configPath}`);
+  if (!(await confirmAsk("Create a configuration file now?", true))) {
+    return false;
+  }
+
+  const repos: Array<{ path: string; name: string; enabled: boolean }> = [];
+  while (true) {
+    let repoPath = "";
+    while (!repoPath) {
+      repoPath = await promptAsk("  Repository path (absolute path)", "");
+      if (repoPath) repoPath = resolve(repoPath);
+    }
+    const repoName = await promptAsk("  Repository name (display name)", basename(repoPath));
+    const enabled = await confirmAsk("  Enable this repository?", true);
+    repos.push({ path: repoPath, name: repoName, enabled });
+    if (!(await confirmAsk("Add another repository?", false))) break;
+  }
+
+  if (!(await confirmAsk(`Save configuration to ${configPath}?`, true))) {
+    return false;
+  }
+
+  mkdirSync(dirname(configPath), { recursive: true });
+  const header =
+    "# merge-god Configuration File\n" +
+    `# Created: ${new Date().toISOString().replace("T", " ").slice(0, 19)} UTC\n\n`;
+  writeFileSync(configPath, header + YAML.stringify({ repos }));
+  return confirmAsk("Validate configuration now (dry-run)?", true);
+}

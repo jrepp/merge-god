@@ -1,0 +1,354 @@
+/**
+ * Real-time HTTP + Server-Sent Events (SSE) server for the merge-god web UX.
+ *
+ * Serves the React + Vite + Tailwind SPA from `packages/dashboard-ui/dist/`
+ * and streams live DashboardSnapshot updates over `GET /api/events`.
+ */
+
+import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { dirname, extname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import type { DashboardSnapshot } from "./dashboard_projections";
+import type { DashboardController } from "./dashboard_runtime";
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)));
+export const DEFAULT_UI_DIST_DIR = resolve(REPO_ROOT, "packages", "dashboard-ui", "dist");
+export const DEFAULT_DASHBOARD_HOST = "127.0.0.1";
+export const DEFAULT_DASHBOARD_PORT = 4173;
+
+const MIME_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+  ".txt": "text/plain; charset=utf-8",
+};
+
+export interface DashboardServerOptions {
+  controller: DashboardController;
+  host?: string;
+  port?: number;
+  uiDistDir?: string;
+  keepaliveMs?: number;
+}
+
+export interface DashboardServerHandle {
+  host: string;
+  port: number;
+  url: string;
+  stop: () => Promise<void>;
+}
+
+function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    "Content-Length": Buffer.byteLength(body),
+  });
+  res.end(body);
+}
+
+function readJsonBody(req: IncomingMessage, maxBytes = 64 * 1024): Promise<Record<string, unknown>> {
+  return new Promise((resolveBody, rejectBody) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    req.on("data", (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        rejectBody(new Error("Request body too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      const text = Buffer.concat(chunks).toString("utf8").trim();
+      if (!text) {
+        resolveBody({});
+        return;
+      }
+      try {
+        const parsed = JSON.parse(text);
+        if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+          resolveBody(parsed as Record<string, unknown>);
+        } else {
+          rejectBody(new Error("JSON body must be an object"));
+        }
+      } catch {
+        rejectBody(new Error("Invalid JSON body"));
+      }
+    });
+    req.on("error", (err) => rejectBody(err));
+  });
+}
+
+function isAllowedOrigin(req: IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try {
+    const parsed = new URL(origin);
+    if (["localhost", "127.0.0.1", "[::1]", "::1"].includes(parsed.hostname)) return true;
+    const hostHeader = req.headers.host;
+    if (hostHeader && parsed.host === hostHeader) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function serveStaticAsset(res: ServerResponse, uiDistDir: string, pathname: string): void {
+  if (!existsSync(uiDistDir)) {
+    const fallbackHtml = [
+      "<!doctype html><html><head><meta charset='utf-8'><title>merge-god</title></head>",
+      "<body style='font-family:system-ui,sans-serif;padding:2rem;background:#0f172a;color:#e2e8f0'>",
+      "<h1>merge-god dashboard UI not built</h1>",
+      "<p>Run <code>npm run build:ui</code> to build the React + Vite + Tailwind frontend.</p>",
+      "<p>API is live at <a style='color:#38bdf8' href='/api/snapshot'>/api/snapshot</a>.</p>",
+      "</body></html>",
+    ].join("");
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end(fallbackHtml);
+    return;
+  }
+
+  const normalized = pathname === "/" ? "/index.html" : pathname;
+  const candidate = resolve(uiDistDir, "." + normalized);
+  let target = candidate;
+
+  if (!target.startsWith(uiDistDir) || !existsSync(target) || statSync(target).isDirectory()) {
+    target = join(uiDistDir, "index.html");
+  }
+
+  if (!existsSync(target)) {
+    res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Not found");
+    return;
+  }
+
+  const ext = extname(target).toLowerCase();
+  const contentType = MIME_TYPES[ext] ?? "application/octet-stream";
+  const content = readFileSync(target);
+  const cacheControl = ext === ".html" ? "no-cache" : "public, max-age=31536000, immutable";
+  res.writeHead(200, {
+    "Content-Type": contentType,
+    "Cache-Control": cacheControl,
+    "Content-Length": content.length,
+  });
+  res.end(content);
+}
+
+export async function startDashboardServer(
+  options: DashboardServerOptions,
+): Promise<DashboardServerHandle> {
+  const {
+    controller,
+    host = DEFAULT_DASHBOARD_HOST,
+    port = DEFAULT_DASHBOARD_PORT,
+    uiDistDir = DEFAULT_UI_DIST_DIR,
+    keepaliveMs = 15_000,
+  } = options;
+
+  const sseClients = new Set<ServerResponse>();
+  let eventId = 0;
+
+  const writeSseSnapshot = (res: ServerResponse, snapshot: DashboardSnapshot): void => {
+    eventId += 1;
+    res.write(`id: ${eventId}\nevent: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`);
+  };
+
+  const unsubscribe = controller.subscribe((snapshot) => {
+    for (const client of sseClients) {
+      try {
+        writeSseSnapshot(client, snapshot);
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  });
+
+  const keepaliveHandle = setInterval(() => {
+    for (const client of sseClients) {
+      try {
+        client.write(": keepalive\n\n");
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  }, keepaliveMs);
+  keepaliveHandle.unref();
+
+  const server = http.createServer((req, res) => {
+    void handleRequest(req, res).catch((err) => {
+      if (!res.headersSent) {
+        sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+  });
+
+  async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const method = req.method ?? "GET";
+    const parsedUrl = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+    const pathname = parsedUrl.pathname;
+
+    if (method === "POST" && !isAllowedOrigin(req)) {
+      sendJson(res, 403, { error: "Forbidden origin" });
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/healthz") {
+      sendJson(res, 200, {
+        ok: true,
+        service: "merge-god-dashboard",
+        uptime_ms: Math.max(0, Date.now() - controller.startTime.getTime()),
+      });
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/snapshot") {
+      sendJson(res, 200, controller.getSnapshot());
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/events") {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+        "X-Accel-Buffering": "no",
+      });
+      res.write("retry: 2000\n\n");
+      sseClients.add(res);
+      writeSseSnapshot(res, controller.getSnapshot());
+      req.on("close", () => {
+        sseClients.delete(res);
+      });
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/refresh") {
+      await controller.refreshAll(true);
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    const repoMatch = pathname.match(/^\/api\/repos\/([^/]+)(?:\/(refresh|confirm|start|stop))?$/);
+    if (repoMatch) {
+      const repoName = decodeURIComponent(repoMatch[1]!);
+      const action = repoMatch[2];
+
+      if (method === "GET" && !action) {
+        const snapshot = controller.getRepoSnapshot(repoName);
+        if (!snapshot) {
+          sendJson(res, 404, { error: `Repository not found: ${repoName}` });
+          return;
+        }
+        sendJson(res, 200, snapshot);
+        return;
+      }
+
+      if (method === "POST" && action === "refresh") {
+        const ok = await controller.refreshRepo(repoName, true);
+        if (!ok && !controller.getMonitor(repoName)) {
+          sendJson(res, 404, { error: `Repository not found: ${repoName}` });
+          return;
+        }
+        sendJson(res, 200, { ok });
+        return;
+      }
+
+      if (method === "POST" && action === "confirm") {
+        if (!controller.getMonitor(repoName)) {
+          sendJson(res, 404, { error: `Repository not found: ${repoName}` });
+          return;
+        }
+        let body: Record<string, unknown>;
+        try {
+          body = await readJsonBody(req);
+        } catch (err) {
+          sendJson(res, 400, { error: err instanceof Error ? err.message : "Invalid body" });
+          return;
+        }
+        if (typeof body["approved"] !== "boolean") {
+          sendJson(res, 400, { error: "Field 'approved' (boolean) is required" });
+          return;
+        }
+        const ok = controller.confirmRepo(repoName, body["approved"]);
+        sendJson(res, 200, { ok, approved: body["approved"] });
+        return;
+      }
+
+      if (method === "POST" && action === "start") {
+        if (!controller.getMonitor(repoName)) {
+          sendJson(res, 404, { error: `Repository not found: ${repoName}` });
+          return;
+        }
+        const ok = controller.startRepo(repoName);
+        sendJson(res, 200, { ok });
+        return;
+      }
+
+      if (method === "POST" && action === "stop") {
+        if (!controller.getMonitor(repoName)) {
+          sendJson(res, 404, { error: `Repository not found: ${repoName}` });
+          return;
+        }
+        const ok = controller.stopRepo(repoName);
+        sendJson(res, 200, { ok });
+        return;
+      }
+    }
+
+    if (pathname.startsWith("/api/")) {
+      sendJson(res, 404, { error: `Unknown API route: ${method} ${pathname}` });
+      return;
+    }
+
+    if (method === "GET" || method === "HEAD") {
+      serveStaticAsset(res, uiDistDir, pathname);
+      return;
+    }
+
+    sendJson(res, 405, { error: `Method not allowed: ${method}` });
+  }
+
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once("error", rejectListen);
+    server.listen(port, host, () => {
+      server.removeListener("error", rejectListen);
+      resolveListen();
+    });
+  });
+
+  const addr = server.address() as AddressInfo;
+  const boundHost = addr.address === "::" ? "127.0.0.1" : addr.address;
+  const boundPort = addr.port;
+  const url = `http://${boundHost}:${boundPort}`;
+
+  return {
+    host: boundHost,
+    port: boundPort,
+    url,
+    stop: async () => {
+      unsubscribe();
+      clearInterval(keepaliveHandle);
+      for (const client of sseClients) {
+        try {
+          client.end();
+        } catch {
+          // ignore
+        }
+      }
+      sseClients.clear();
+      await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+    },
+  };
+}
