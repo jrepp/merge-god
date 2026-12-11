@@ -15,7 +15,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { existsSync, readFileSync, symlinkSync } from "node:fs";
+import { existsSync, readFileSync, statSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -459,6 +459,61 @@ export function piModelSelectionFromEnv(env: NodeJS.ProcessEnv): PiModelSelectio
   return { provider: value("PI_PROVIDER"), model: value("PI_MODEL") };
 }
 
+/** Parse configured skill paths from `MERGE_GOD_SKILLS` env var (JSON array or path-delimiter list). */
+export function parseConfiguredSkillsEnv(raw: string | undefined): string[] {
+  if (!raw || !raw.trim()) return [];
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        return parsed.filter((item): item is string => typeof item === "string" && item.trim().length > 0).map((s) => s.trim());
+      }
+    } catch {
+      // fall back to delimiter split
+    }
+  }
+  return trimmed
+    .split(path.delimiter)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Discover repo-local and explicitly configured skill files/directories to pass
+ * to `pi` via `--skill <path>`.
+ */
+export function discoverAdditionalSkillDirs(
+  repoPath: string,
+  configuredSkills: string[] = parseConfiguredSkillsEnv(process.env["MERGE_GOD_SKILLS"]),
+): string[] {
+  const seen = new Set<string>();
+  const resolved: string[] = [];
+
+  const addIfExists = (candidate: string, requireDir: boolean): void => {
+    const abs = path.isAbsolute(candidate) ? candidate : path.resolve(repoPath, candidate);
+    if (seen.has(abs)) return;
+    try {
+      if (!existsSync(abs)) return;
+      const st = statSync(abs);
+      if (requireDir && !st.isDirectory()) return;
+      if (!st.isDirectory() && !st.isFile()) return;
+      seen.add(abs);
+      resolved.push(abs);
+    } catch {
+      // ignore unreadable path
+    }
+  };
+
+  for (const entry of configuredSkills) {
+    addIfExists(entry, false);
+  }
+  for (const rel of ["skills-src"]) {
+    addIfExists(rel, true);
+  }
+  return resolved;
+}
+
 export interface PiExtensionInjectionPlan {
   method: "pi-cli-extension";
   extension_path: string;
@@ -466,6 +521,7 @@ export interface PiExtensionInjectionPlan {
   cli_args: string[];
   environment: Record<string, string>;
   model_selection: PiModelSelection | null;
+  skill_dirs: string[];
 }
 
 export function buildPiExtensionInjection(input: {
@@ -474,12 +530,18 @@ export function buildPiExtensionInjection(input: {
   trace_context: AgentTraceContext;
   instruction: string;
   model_selection?: PiModelSelection | null;
+  skill_dirs?: string[];
 }): PiExtensionInjectionPlan {
   const selection = input.model_selection ?? null;
+  const skillDirs = (input.skill_dirs ?? []).filter((d) => typeof d === "string" && d.trim().length > 0);
   const modelArgs: string[] = [];
   if (selection?.model) {
     if (selection.provider) modelArgs.push("--provider", selection.provider);
     modelArgs.push("--model", selection.model);
+  }
+  const skillArgs: string[] = [];
+  for (const dir of skillDirs) {
+    skillArgs.push("--skill", dir);
   }
   return {
     method: "pi-cli-extension",
@@ -492,6 +554,7 @@ export function buildPiExtensionInjection(input: {
       "--no-session",
       "--extension",
       input.extension_path,
+      ...skillArgs,
       ...modelArgs,
       input.instruction,
     ],
@@ -501,6 +564,7 @@ export function buildPiExtensionInjection(input: {
       MERGE_GOD_TRACE_CONTEXT: JSON.stringify(input.trace_context),
     },
     model_selection: selection,
+    skill_dirs: skillDirs,
   };
 }
 
@@ -1451,6 +1515,7 @@ export async function runPiAgent(
     trace_context: traceContext,
     instruction,
     model_selection: piModelSelectionFromEnv({ ...process.env, ...dotenvEnv }),
+    skill_dirs: discoverAdditionalSkillDirs(worktree.path),
   });
   const env: NodeJS.ProcessEnv = {
     ...process.env,

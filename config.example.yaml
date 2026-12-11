@@ -20,10 +20,14 @@ repos:
     name: "My Project"
     enabled: true
     watch_issues: true  # Monitor issues with "for-impl" label (default: false)
-    interactive: true   # Prompt for confirmation before actions in TUI mode (default: true)
-    # Optional: custom settings (future)
-    # poll_interval: 300  # seconds between checks
-    # notifications: true  # send notifications for this repo
+    interactive: true   # Prompt for confirmation before actions (default: true)
+    # Optional: point merge-god at a repo-specific merge-guidance markdown/YAML file
+    # (takes precedence over commandments.yaml; relative to repo path or absolute)
+    # guidance: docs/merge-guidance.md
+    # Optional: point pi at repo-specific skill directories or SKILL.md files
+    # skills:
+    #   - .agents/skills/merge-review
+    #   - skills-src/pr-review/SKILL.md
 
   # Example repository 2
   - path: /path/to/another-repo

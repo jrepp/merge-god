@@ -271,6 +271,8 @@ export class RepoMonitor {
   readonly enabled: boolean;
   readonly watchIssues: boolean;
   readonly interactive: boolean;
+  readonly skills: string[];
+  readonly guidance: string | null;
   private readonly onChange: ((event: RepoMonitorChangeEvent) => void) | null;
 
   process: ChildProcess | null = null;
@@ -325,6 +327,11 @@ export class RepoMonitor {
     this.enabled = opts.repoConfig["enabled"] !== false;
     this.watchIssues = Boolean(opts.repoConfig["watch_issues"]);
     this.interactive = opts.repoConfig["interactive"] !== false;
+    this.skills = asArray(opts.repoConfig["skills"])
+      .map((s) => toStr(s).trim())
+      .filter(Boolean);
+    const guidanceRaw = toStr(opts.repoConfig["guidance"]).trim();
+    this.guidance = guidanceRaw.length > 0 ? guidanceRaw : null;
 
     if (this.db) {
       this.recoverStateFromDb();
@@ -590,6 +597,17 @@ export class RepoMonitor {
     }
   }
 
+  private childEnv(): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    if (this.skills.length > 0) {
+      env["MERGE_GOD_SKILLS"] = JSON.stringify(this.skills);
+    }
+    if (this.guidance) {
+      env["MERGE_GOD_GUIDANCE"] = this.guidance;
+    }
+    return env;
+  }
+
   start(extraArgs: string[] = []): boolean {
     if (!this.enabled) {
       this.status = "disabled";
@@ -614,6 +632,7 @@ export class RepoMonitor {
 
       const child = spawn(process.execPath, args, {
         stdio: ["pipe", "pipe", "pipe"],
+        env: this.childEnv(),
       });
       this.process = child;
       child.stdout?.setEncoding("utf8");
@@ -665,6 +684,7 @@ export class RepoMonitor {
 
       const child = spawn(process.execPath, args, {
         stdio: ["pipe", "pipe", "pipe"],
+        env: this.childEnv(),
       });
       this.process = child;
       child.stdout?.setEncoding("utf8");
@@ -709,13 +729,15 @@ export class RepoMonitor {
   }
 
   sendConfirmationResponse(approved: boolean): boolean {
-    if (!this.process || !this.process.stdin) {
+    if (!this.process || !this.process.stdin || !this.pending_confirmation) {
       this.pending_confirmation = null;
       this.emit("confirmation");
       return false;
     }
+    const requestId = this.pending_confirmation.request_id ?? undefined;
     try {
-      this.process.stdin.write(JSON.stringify({ approved }) + "\n");
+      const payload = requestId ? { approved, request_id: requestId } : { approved };
+      this.process.stdin.write(JSON.stringify(payload) + "\n");
       this.pending_confirmation = null;
       this.appendLog(approved ? "Confirmation approved via web UI" : "Confirmation declined via web UI");
       this.emit("confirmation");
@@ -778,10 +800,47 @@ export class RepoMonitor {
     } else if (eventType === "metric") {
       this.handleMetricEvent(data);
     } else if (eventType === "agent_progress") {
+      const action = toStr(data["action"]);
+      const tool = toStr(data["tool"]);
+      const prRaw = data["pr_number"];
+      const prPrefix = typeof prRaw === "number" || typeof prRaw === "string" ? `PR #${prRaw}: ` : "";
       const current = toNum(data["current"]);
       const total = toNum(data["total"]);
       const percentage = toNum(data["percentage"]);
-      this.current_action = `Progress: ${current}/${total} (${Math.round(percentage)}%)`;
+      if (action === "tool_started" && tool) {
+        this.current_action = `${prPrefix}running ${tool}...`;
+        this.agentObservations.append({
+          timestamp: nowIso(),
+          level: "info",
+          category: "tool_started",
+          summary: `${prPrefix}running ${tool}`,
+          detail: tool,
+          needs: [],
+          signal_refs: [],
+          grounding_refs: [],
+          confidence: null,
+          suggested_next: "",
+        });
+      } else if (action === "tool_completed" && tool) {
+        const ok = data["success"] !== false;
+        this.current_action = `${prPrefix}${tool} ${ok ? "completed" : "failed"}`;
+        this.agentObservations.append({
+          timestamp: nowIso(),
+          level: ok ? "info" : "warning",
+          category: "tool_completed",
+          summary: `${prPrefix}${tool} ${ok ? "completed" : "failed"}`,
+          detail: tool,
+          needs: [],
+          signal_refs: [],
+          grounding_refs: [],
+          confidence: null,
+          suggested_next: "",
+        });
+      } else if (total > 0) {
+        this.current_action = `Progress: ${current}/${total} (${Math.round(percentage)}%)`;
+      } else {
+        this.current_action = `${prPrefix}Agent working...`;
+      }
     } else if (eventType === "agent_error") {
       this.handleAgentError(data);
     } else if (eventType === "agent_retry") {
@@ -822,7 +881,9 @@ export class RepoMonitor {
       const description = toStr(data["description"], "Perform action");
       const prRaw = data["pr_number"];
       const prNumber = typeof prRaw === "number" || typeof prRaw === "string" ? prRaw : null;
+      const requestId = typeof data["request_id"] === "string" ? data["request_id"] : null;
       this.pending_confirmation = {
+        request_id: requestId,
         repo_name: this.name,
         action_type: actionType,
         description,
@@ -834,6 +895,24 @@ export class RepoMonitor {
       this.logs.append(`Confirmation needed: ${actionType} - ${description}`);
       this.emit("confirmation");
       return;
+    } else if (
+      eventType === "confirmation_timeout" ||
+      eventType === "confirmation_received" ||
+      eventType === "confirmation_error"
+    ) {
+      const incomingId = typeof data["request_id"] === "string" ? data["request_id"] : null;
+      if (
+        this.pending_confirmation &&
+        (!incomingId || !this.pending_confirmation.request_id || this.pending_confirmation.request_id === incomingId)
+      ) {
+        this.pending_confirmation = null;
+        if (eventType === "confirmation_timeout") {
+          this.current_action = "Confirmation timed out (retrying next cycle)";
+          this.logs.append(`Confirmation timed out after ${toNum(data["timeout_seconds"], 300)}s`);
+        }
+        this.emit("confirmation");
+        return;
+      }
     }
     this.emit("state");
   }
@@ -1260,15 +1339,28 @@ export class DashboardController {
     }
 
     const doormatConfig = asRecord(cfg["doormat"]);
+    const defaultSkills = asArray(cfg["skills"])
+      .map((s) => toStr(s).trim())
+      .filter(Boolean);
+    const defaultGuidance = toStr(cfg["guidance"]).trim() || null;
     this.monitors = [];
 
     for (const repoRaw of repos) {
-      const repoConfig = asRecord(repoRaw);
+      const repoConfig = { ...asRecord(repoRaw) };
       if (typeof repoConfig["path"] !== "string") continue;
       if (typeof repoConfig["name"] !== "string") {
         repoConfig["name"] = basename(repoConfig["path"]);
       }
       if (repoConfig["enabled"] === undefined) repoConfig["enabled"] = true;
+      const repoSkills = asArray(repoConfig["skills"])
+        .map((s) => toStr(s).trim())
+        .filter(Boolean);
+      if (defaultSkills.length > 0 || repoSkills.length > 0) {
+        repoConfig["skills"] = [...defaultSkills, ...repoSkills];
+      }
+      if (repoConfig["guidance"] === undefined && defaultGuidance) {
+        repoConfig["guidance"] = defaultGuidance;
+      }
 
       const monitor = new RepoMonitor({
         repoConfig,
