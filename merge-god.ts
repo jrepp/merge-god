@@ -22,6 +22,7 @@ import { Command, CommanderError, Option } from "commander";
 import YAML from "yaml";
 import { dryRunFromEnv, enableDryRun, ExecutionPolicy } from "./execution_policy";
 import { parseOperatorConfig } from "./schemas/config";
+import { diagnoseFleet } from "./diagnose";
 
 const REPO_ROOT = dirname(fileURLToPath(import.meta.url));
 const TSX_LOADER = createRequire(import.meta.url).resolve("tsx");
@@ -201,13 +202,21 @@ function cmdInit(g: GlobalArgs): number {
 }
 
 function cmdDoctor(g: GlobalArgs): number {
+  const parsed = parseArgs({
+    args: g.rest,
+    options: { json: { type: "boolean", default: false } },
+    allowPositionals: true,
+  });
+  const jsonMode = Boolean(parsed.values.json);
   const configPath = resolvePath(g.config, "config.yaml");
   let failures = 0;
+  const checks: Array<{ ok: boolean; label: string; fix?: string }> = [];
   const check = (ok: boolean, label: string, fix?: string): void => {
-    logText(label, ok ? "success" : "error");
+    checks.push(fix ? { ok, label, fix } : { ok, label });
+    if (!jsonMode) logText(label, ok ? "success" : "error");
     if (!ok) {
       failures++;
-      if (fix) logText(`  ${fix}`);
+      if (!jsonMode && fix) logText(`  ${fix}`);
     }
   };
   check(Number(process.versions.node.split(".")[0] ?? 0) >= 22, `Node.js ${process.versions.node}`);
@@ -230,9 +239,75 @@ function cmdDoctor(g: GlobalArgs): number {
       check(false, `Could not parse ${configPath}: ${errMsg(error)}`);
     }
   }
-  if (failures === 0) logText("Ready. Run: merge-god repo", "success");
-  else logText(`${failures} check(s) failed.`, "error");
+  if (jsonMode) {
+    console.log(JSON.stringify({ ok: failures === 0, failures, config_path: configPath, checks }, null, 2));
+  } else if (failures === 0) {
+    logText("Ready. Run: merge-god repo", "success");
+  } else {
+    logText(`${failures} check(s) failed.`, "error");
+  }
   return failures === 0 ? 0 : 1;
+}
+
+function cmdDiagnose(g: GlobalArgs): number {
+  const parsed = parseArgs({
+    args: g.rest,
+    options: {
+      json: { type: "boolean", default: false },
+      bundle: { type: "boolean", default: false },
+      repo: { type: "string" },
+    },
+    allowPositionals: true,
+  });
+  const configPath = resolvePath(g.config, "config.yaml");
+  const dbPath = resolvePath(g.db, "merge-god-state.db");
+  const repoFilter = parsed.values.repo ?? parsed.positionals[0];
+  const jsonMode = Boolean(parsed.values.json || parsed.values.bundle);
+
+  if (!existsSync(configPath)) {
+    if (jsonMode) {
+      console.log(JSON.stringify({ ok: false, error: `Config not found: ${configPath}` }, null, 2));
+    } else {
+      logText(`Config not found: ${configPath}`, "error");
+    }
+    return 2;
+  }
+
+  try {
+    const report = diagnoseFleet({
+      configPath,
+      dbPath,
+      repoFilter,
+      bundle: Boolean(parsed.values.bundle),
+    });
+
+    if (jsonMode) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      logText(
+        `Fleet Diagnosis: ${report.summary.healthy}/${report.summary.enabled} healthy, ${report.summary.failing} failing`,
+        report.summary.failing === 0 ? "success" : "warning",
+      );
+      for (const r of report.repos) {
+        const level: LogLevel = r.healthy ? "success" : r.ownership === "merge_god_platform" ? "error" : "warning";
+        logText(`  ${r.name} [${r.category} / ${r.ownership}]: ${r.summary}`, level);
+        for (const cmd of r.recommended_commands.slice(0, 2)) {
+          logText(`    -> ${cmd}`, "info");
+        }
+      }
+      for (const action of report.next_actions) {
+        logText(`Next: ${action}`, "info");
+      }
+    }
+    return report.summary.failing === 0 ? 0 : 1;
+  } catch (e) {
+    if (jsonMode) {
+      console.log(JSON.stringify({ ok: false, error: errMsg(e) }, null, 2));
+    } else {
+      logText(`Diagnosis failed: ${errMsg(e)}`, "error");
+    }
+    return 2;
+  }
 }
 
 function cmdScan(g: GlobalArgs): number {
@@ -460,71 +535,75 @@ function cmdSendApproval(g: GlobalArgs): number {
 }
 
 function cmdStatus(g: GlobalArgs): number {
-  logText("System Status", "info");
+  const parsed = parseArgs({
+    args: g.rest,
+    options: { json: { type: "boolean", default: false } },
+    allowPositionals: true,
+  });
+  const jsonMode = Boolean(parsed.values.json);
   const dbPath = resolvePath(g.db, "merge-god-state.db");
   const configPath = resolvePath(g.config, "config.yaml");
 
+  const payload: Record<string, unknown> = {
+    database: { path: dbPath, exists: existsSync(dbPath) },
+    config: { path: configPath, exists: existsSync(configPath) },
+  };
+
+  if (!jsonMode) logText("System Status", "info");
+
   if (existsSync(dbPath)) {
     const sizeKb = statSync(dbPath).size / 1024;
-    logText(`Database: ${dbPath} (${sizeKb.toFixed(1)} KB)`, "success");
+    if (!jsonMode) logText(`Database: ${dbPath} (${sizeKb.toFixed(1)} KB)`, "success");
     try {
       const db = new DatabaseSync(dbPath, { readOnly: true });
       try {
         const prCount = countRows(db, "pr_context");
-        logText(`  Cached PRs: ${prCount}`, "info");
         const sessionCount = countRows(db, "agent_sessions");
-        logText(`  Agent sessions: ${sessionCount}`, "info");
         const runCount = countRows(db, "orchestration_runs");
-        logText(`  Orchestration runs: ${runCount}`, "info");
-        if (runCount > 0) {
-          const row = db
-            .prepare(
-              "SELECT repo_name, status, current_phase FROM orchestration_runs ORDER BY started_at DESC LIMIT 1",
-            )
-            .get() as { repo_name: string; status: string; current_phase: string } | undefined;
-          if (row) {
-            logText(`  Latest trajectory: ${row.repo_name} - ${row.status} (${row.current_phase})`, "info");
-          }
-        }
-        if (sessionCount > 0) {
-          const row = db
-            .prepare(
-              "SELECT repo_name AS repo, pr_number AS pr, status, success, duration_seconds AS duration FROM agent_sessions ORDER BY started_at DESC LIMIT 1",
-            )
-            .get() as { repo: string; pr: number; status: string; success: number; duration: number } | undefined;
-          if (row) {
-            const icon = row.success ? String.fromCharCode(0x2713) : String.fromCharCode(0x2717);
-            logText(
-              `  Last session: ${row.repo} PR #${row.pr} - ${row.status} ${icon} (${row.duration.toFixed(1)}s)`,
-              "info",
-            );
-          }
-        }
         const actionCount = countRows(db, "agent_actions");
-        logText(`  Total actions: ${actionCount}`, "info");
+        payload["database"] = {
+          path: dbPath,
+          exists: true,
+          size_kb: Number(sizeKb.toFixed(1)),
+          cached_prs: prCount,
+          agent_sessions: sessionCount,
+          orchestration_runs: runCount,
+          total_actions: actionCount,
+        };
+        if (!jsonMode) {
+          logText(`  Cached PRs: ${prCount}`, "info");
+          logText(`  Agent sessions: ${sessionCount}`, "info");
+          logText(`  Orchestration runs: ${runCount}`, "info");
+          logText(`  Total actions: ${actionCount}`, "info");
+        }
       } finally {
         db.close();
       }
     } catch (e) {
-      logText(`  Warning: Could not read database: ${errMsg(e)}`, "warning");
+      if (!jsonMode) logText(`  Warning: Could not read database: ${errMsg(e)}`, "warning");
     }
-  } else {
+  } else if (!jsonMode) {
     logText(`Database: Not found at ${dbPath}`, "warning");
   }
 
   if (existsSync(configPath)) {
-    logText(`Config: ${configPath}`, "success");
+    if (!jsonMode) logText(`Config: ${configPath}`, "success");
     try {
       const config = parseOperatorConfig(YAML.parse(readFileSync(configPath, "utf8")));
       const repos = config.repos;
-      const repoCount = repos.length;
       const enabledCount = repos.filter((r) => r.enabled ?? true).length;
-      logText(`  Repositories: ${enabledCount}/${repoCount} enabled`, "info");
+      payload["config"] = { path: configPath, exists: true, total_repos: repos.length, enabled_repos: enabledCount };
+      if (!jsonMode) logText(`  Repositories: ${enabledCount}/${repos.length} enabled`, "info");
     } catch (e) {
-      logText(`  Warning: Could not parse config: ${errMsg(e)}`, "warning");
+      if (!jsonMode) logText(`  Warning: Could not parse config: ${errMsg(e)}`, "warning");
     }
-  } else {
+  } else if (!jsonMode) {
     logText(`Config: Not found at ${configPath}`, "warning");
+  }
+
+  if (jsonMode) {
+    console.log(JSON.stringify(payload, null, 2));
+    return 0;
   }
 
   const scripts: [string, string][] = [
@@ -569,6 +648,7 @@ type CommandHandler = (args: GlobalArgs) => number;
 const COMMANDS: ReadonlyArray<readonly [string, string, CommandHandler]> = [
   ["init", "Create config.yaml for the current checkout", cmdInit],
   ["doctor", "Check prerequisites and configured repository paths", cmdDoctor],
+  ["diagnose", "Diagnose fleet health and classify failing repositories", cmdDiagnose],
   ["status", "Show system status and statistics", cmdStatus],
   ["history", "Show trajectory timing and cost history", cmdHistory],
   ["repo", "Process the current repository queue", cmdCurrentRepo],

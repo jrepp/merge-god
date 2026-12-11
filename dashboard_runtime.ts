@@ -621,7 +621,7 @@ export class RepoMonitor {
       child.on("exit", (code) => {
         this.exited = true;
         this.exitCode = code;
-        if (this.status !== "stopped") {
+        if (this.status !== "stopped" && !this.status.startsWith("error:")) {
           this.status = code === 0 ? "idle" : "crashed";
           if (code !== 0) {
             this.appendLog(`Process exited unexpectedly (exit code: ${code ?? "?"})`);
@@ -788,8 +788,26 @@ export class RepoMonitor {
         this.logs.append(`Notification: ${toStr(data["title"])}`);
       }
     } else if (eventType === "sync_repo") {
-      if (toStr(data["action"]) === "start") this.current_action = "Syncing repository";
-      else if (toStr(data["action"]) === "complete") this.current_action = null;
+      const action = toStr(data["action"]);
+      if (action === "start") this.current_action = "Syncing repository";
+      else if (action === "complete") this.current_action = null;
+      else if (action === "error") {
+        const step = toStr(data["step"], "sync");
+        const detail = conciseFailureText(data["stderr"] ?? data["error"] ?? "sync error");
+        this.current_action = `Sync error (${step}): ${truncate(detail, 120)}`;
+        this.logs.append(`Sync error (${step}): ${truncate(detail, 180)}`);
+      }
+    } else if (eventType === "validation_error") {
+      const errText = conciseFailureText(data["error"] ?? "Validation failed");
+      const hint = conciseFailureText(data["hint"]);
+      const changes = asArray(data["changes"]).map((c) => toStr(c)).filter(Boolean);
+      this.status = `error: ${truncate(errText, 80)}`;
+      this.current_action = truncate(errText, 120);
+      this.logs.append(`Validation error: ${errText}`);
+      if (changes.length > 0) {
+        this.logs.append(`Dirty files (${changes.length}): ${changes.slice(0, 5).join(", ")}${changes.length > 5 ? ` +${changes.length - 5} more` : ""}`);
+      }
+      if (hint) this.logs.append(`Hint: ${hint}`);
     } else if (eventType === "gather_pr_context") {
       this.handleGatherPrContext(data);
     } else if (eventType === "request_confirmation") {
