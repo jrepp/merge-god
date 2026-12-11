@@ -100,7 +100,9 @@ pyproject.toml / requirements.txt   (removed) — Python packaging is gone; the
 - **Config reference:** [docs/configuration.md](docs/configuration.md),
   [config.example.yaml](config.example.yaml).
 - **Working on the site:** [site/README.md](site/README.md).
-- **Agent eval workflow:** [docs/agent-testing.md](docs/agent-testing.md).
+- **Agent eval workflow:** [docs/agent-testing.md](docs/agent-testing.md),
+  [.agents/skills/promptfoo-eval/SKILL.md](.agents/skills/promptfoo-eval/SKILL.md)
+  (`npm run prompt:eval` / `npm run prompt:optimize`).
 - **Decisions & rationale:** [docs/architecture.md](docs/architecture.md).
 - **Design knowledge:** [docs-cms/](docs-cms/) for PRDs, ADRs, RFCs, and memos.
 
