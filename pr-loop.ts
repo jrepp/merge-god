@@ -1512,6 +1512,18 @@ export function syncRepo(defaultBranch = "main"): boolean {
     return false;
   }
 
+  // When the operator's checkout has local WIP or dirty submodules, keep it untouched:
+  // all PR scans use remote refs and all agent runs execute in isolated detached worktrees.
+  const dirtyChanges = trackedWorktreeChanges(process.cwd());
+  if (dirtyChanges.length > 0) {
+    logJson("sync_repo", {
+      action: "complete",
+      mode: "fetch_only",
+      dirty_files: dirtyChanges.length,
+    });
+    return true;
+  }
+
   [returncode, _stdout, stderr] = runCommand(["git", "checkout", defaultBranch], undefined, 30);
   if (returncode !== 0) {
     logJson("sync_repo", { action: "error", step: "checkout", branch: defaultBranch, stderr });
@@ -2605,13 +2617,11 @@ export async function main(): Promise<void> {
   if (!args.dryRun) {
     const changes = trackedWorktreeChanges(repoPath);
     if (changes.length > 0) {
-      logJson("validation_error", {
-        error: "Tracked worktree changes would make queue synchronization unsafe.",
-        path: repoPath,
-        changes,
-        hint: "Commit, stash, or move these changes, then rerun merge-god. Dry-run remains available without syncing branches.",
+      logJson("startup", {
+        worktree_mode: "fetch_only",
+        dirty_files: changes.length,
+        message: "Local checkout has tracked changes; using fetch-only sync and isolated agent worktrees.",
       });
-      process.exit(1);
     }
   }
 

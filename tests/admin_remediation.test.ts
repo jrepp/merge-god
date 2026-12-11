@@ -92,11 +92,11 @@ describe("PRD-013 admin remediation journey & platform regression checks", () =>
         dbPath: path.join(root, "missing.db"),
       });
       assert.equal(report.summary.total, 2);
-      assert.equal(report.summary.healthy, 1);
-      assert.equal(report.summary.failing, 1);
-      assert.equal(report.summary.by_category["dirty_worktree"], 1);
+      assert.equal(report.summary.healthy, 2);
+      assert.equal(report.summary.failing, 0);
       const dirtyDiag = report.repos.find((r) => r.name === "org/dirty-repo");
-      assert.equal(dirtyDiag?.ownership, "target_repo");
+      assert.equal(dirtyDiag?.healthy, true);
+      assert.match(dirtyDiag?.summary ?? "", /fetch-only sync/);
       assert.deepEqual(dirtyDiag?.dirty_files, ["M README.md"]);
 
       const bundle = diagnoseFleet({
