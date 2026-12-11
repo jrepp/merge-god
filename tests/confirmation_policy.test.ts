@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import { shouldRequireConfirmation } from "../pr-loop";
+import { isStaleProcessingLabel } from "../pr_state";
 import { parseOperatorConfig } from "../schemas/config";
 
 describe("tiered confirmation approval policy", () => {
@@ -28,5 +29,13 @@ describe("tiered confirmation approval policy", () => {
     assert.equal(cfg.repos[0]?.approval_policy, "all");
 
     assert.throws(() => parseOperatorConfig({ approval_policy: "invalid", repos: [] }));
+  });
+
+  test("isStaleProcessingLabel flags orphaned merge:processing labels past threshold only", () => {
+    const now = Date.parse("2026-12-11T12:00:00.000Z");
+    assert.equal(isStaleProcessingLabel("merge:processing", "2026-12-11T11:00:00.000Z", 45, now), true);
+    assert.equal(isStaleProcessingLabel("merge:processing", "2026-12-11T11:40:00.000Z", 45, now), false);
+    assert.equal(isStaleProcessingLabel("merge:blocked", "2026-12-11T10:00:00.000Z", 45, now), false);
+    assert.equal(isStaleProcessingLabel(null, "2026-12-11T10:00:00.000Z", 45, now), false);
   });
 });

@@ -694,6 +694,9 @@ export class RepoMonitor {
       child.on("exit", (code) => {
         this.exited = true;
         this.exitCode = code;
+        this.agentRunning = false;
+        this.processingPR = null;
+        this.currentAgentInvocation = null;
         if (this.status !== "stopped" && !this.status.startsWith("error:")) {
           this.status = code === 0 ? "idle" : "crashed";
           if (code !== 0) {
@@ -747,6 +750,9 @@ export class RepoMonitor {
         this.exited = true;
         this.exitCode = code;
         this.process = null;
+        this.agentRunning = false;
+        this.processingPR = null;
+        this.currentAgentInvocation = null;
         if (this.status !== "stopped") {
           this.status = code === 0 ? "idle" : "error";
         }
@@ -757,6 +763,9 @@ export class RepoMonitor {
       child.on("error", () => {
         this.exited = true;
         this.process = null;
+        this.agentRunning = false;
+        this.processingPR = null;
+        this.currentAgentInvocation = null;
         this.status = "error";
         this.emit("state");
         resolvePass(1);
