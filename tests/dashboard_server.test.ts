@@ -239,9 +239,9 @@ describe("dashboard runtime + HTTP/SSE server", () => {
       const parsedTool = piAgentProgressFromRuntimeEvent({
         type: "tool_execution_start",
         toolName: "bash",
-        args: { command: "API_TOKEN=secret123 npm test" },
+        args: { command: "secret" },
       });
-      assert.equal(parsedTool?.detail, "API_TOKEN=<redacted> npm test");
+      assert.deepEqual(parsedTool, { action: "tool_started", tool: "bash" });
       monitor.processEvent({
         event: "agent_progress",
         data: { pr_number: 99, ...parsedTool },
@@ -260,7 +260,7 @@ describe("dashboard runtime + HTTP/SSE server", () => {
           model: string | null;
           tool_calls_total: number;
           restarts: number;
-          last_tool_detail: string | null;
+          last_tool: string | null;
         }>;
       };
       assert.equal(activeJson.count, 1);
@@ -269,7 +269,7 @@ describe("dashboard runtime + HTTP/SSE server", () => {
       assert.equal(activeJson.runs[0]?.model, "demo-model");
       assert.equal(activeJson.runs[0]?.tool_calls_total, 1);
       assert.equal(activeJson.runs[0]?.restarts, 1);
-      assert.equal(activeJson.runs[0]?.last_tool_detail, "API_TOKEN=<redacted> npm test");
+      assert.equal(activeJson.runs[0]?.last_tool, "bash");
 
       const restartMissing = await fetch(`${server.url}/api/repos/does-not-exist/restart`, { method: "POST" });
       assert.equal(restartMissing.status, 404);
