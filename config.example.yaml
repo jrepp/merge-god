@@ -13,6 +13,10 @@
 # For repo-local merge policy, add commandments.yaml at the root of each target
 # repository. Keep it small: plain-language rules, a remediation mode, and
 # Workflow-IR refs for gate execution details.
+# Optional: store derived/revised external commandments for onboarded repos
+# outside the target repositories (used when a repo lacks commandments.yaml).
+# commandments_dir: .merge-god/commandments
+
 repos:
   # Example repository 1
   - path: /path/to/my-project

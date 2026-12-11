@@ -23,6 +23,13 @@ import YAML from "yaml";
 import { dryRunFromEnv, enableDryRun, ExecutionPolicy } from "./execution_policy";
 import { parseOperatorConfig } from "./schemas/config";
 import { diagnoseFleet } from "./diagnose";
+import {
+  DEFAULT_EXTERNAL_COMMANDMENTS_DIR,
+  externalCommandmentsPath,
+  loadOrDeriveExternalCommandments,
+  reviseExternalCommandments,
+  type DownstreamFailureKind,
+} from "./external_commandments";
 import { auditFleetGuidance } from "./guidance_audit";
 
 const REPO_ROOT = dirname(fileURLToPath(import.meta.url));
@@ -509,6 +516,119 @@ export function configuredPrLoopChildArgs(rest: string[], configPath: string): s
   return args;
 }
 
+function cmdCommandments(g: GlobalArgs): number {
+  const { values, positionals } = parseArgs({
+    args: g.rest,
+    options: {
+      repo: { type: "string" },
+      dir: { type: "string" },
+      kind: { type: "string" },
+      summary: { type: "string" },
+      check: { type: "string" },
+      pr: { type: "string" },
+      json: { type: "boolean", default: false },
+    },
+    allowPositionals: true,
+    strict: false,
+  });
+
+  const action = (positionals[0] ?? "derive").toLowerCase();
+  const configPath = resolvePath(g.config, "config.yaml");
+  if (!existsSync(configPath)) {
+    logText(`Config file not found: ${configPath}`, "error");
+    return 2;
+  }
+
+  const parsed = parseOperatorConfig(YAML.parse(readFileSync(configPath, "utf8")));
+  const commandmentsDir = typeof values.dir === "string"
+    ? values.dir
+    : parsed.commandments_dir ?? DEFAULT_EXTERNAL_COMMANDMENTS_DIR;
+  const repoFilter = typeof values.repo === "string" ? values.repo : undefined;
+
+  if (action === "revise") {
+    const summary = typeof values.summary === "string" ? values.summary.trim() : "";
+    if (!repoFilter || !summary) {
+      logText("Usage: merge-god commandments revise --repo <name> --summary <failure summary> [--kind ci_failure|lint_failure|test_failure|conflict_failure|review_rejection|security_finding|worktree_dirty] [--check <name>] [--pr <n>]", "error");
+      return 2;
+    }
+    const target = parsed.repos.find((r) => (r.name ?? basename(r.path ?? "")) === repoFilter);
+    const filePath = target?.external_commandments
+      ? resolve(target.external_commandments)
+      : externalCommandmentsPath(repoFilter, commandmentsDir);
+    const kind = (typeof values.kind === "string" ? values.kind : "ci_failure") as DownstreamFailureKind;
+    const prNum = typeof values.pr === "string" ? Number.parseInt(values.pr, 10) : undefined;
+    const res = reviseExternalCommandments({
+      filePath,
+      repoName: repoFilter,
+      repoPath: target?.path,
+      failureSignals: [
+        {
+          kind,
+          summary,
+          ...(typeof values.check === "string" ? { check_name: values.check } : {}),
+          ...(prNum && Number.isFinite(prNum) ? { pr_number: prNum } : {}),
+        },
+      ],
+    });
+    if (values.json) {
+      process.stdout.write(JSON.stringify({ file: filePath, ...res }, null, 2) + "\n");
+    } else {
+      console.log(
+        `Revised external commandments for ${repoFilter} (rev ${res.doc.revision}, added=${res.added_rules.length}): ${filePath}`,
+      );
+      for (const rule of res.added_rules) console.log(`  + ${rule}`);
+    }
+    return 0;
+  }
+
+  if (action === "derive" || action === "show") {
+    const results: Array<{
+      repo: string;
+      file: string;
+      created: boolean;
+      revision: number;
+      rules: number;
+      commands: number;
+      derived_from: string[];
+    }> = [];
+    for (const entry of parsed.repos) {
+      if (entry.enabled === false || !entry.path) continue;
+      const repoName = entry.name ?? basename(entry.path);
+      if (repoFilter && repoName !== repoFilter) continue;
+      const loaded = loadOrDeriveExternalCommandments({
+        repoName,
+        repoPath: entry.path,
+        explicitPath: entry.external_commandments,
+        commandmentsDir,
+        persist: action === "derive",
+      });
+      results.push({
+        repo: repoName,
+        file: loaded.filePath,
+        created: loaded.created,
+        revision: loaded.doc.revision,
+        rules: loaded.doc.rules.length,
+        commands: loaded.doc.verification_commands.length,
+        derived_from: loaded.doc.derived_from,
+      });
+    }
+    if (values.json) {
+      process.stdout.write(JSON.stringify({ dir: resolve(commandmentsDir), repos: results }, null, 2) + "\n");
+    } else {
+      console.log(`External Commandments (${action}, ${results.length} repos, dir=${commandmentsDir}):`);
+      for (const r of results) {
+        console.log(
+          `  ${r.repo}: rev=${r.revision} rules=${r.rules} cmds=${r.commands} [${r.created ? "derived" : "loaded"}] (${r.derived_from.slice(0, 3).join(", ")})`,
+        );
+      }
+    }
+    return 0;
+  }
+
+  logText(`Unknown commandments subcommand: ${action} (expected derive | revise | show)`, "error");
+  return 2;
+}
+
 function cmdPrLoop(g: GlobalArgs): number {
   let args: string[];
   try {
@@ -704,6 +824,7 @@ const COMMANDS: ReadonlyArray<readonly [string, string, CommandHandler]> = [
   ["doctor", "Check prerequisites and configured repository paths", cmdDoctor],
   ["diagnose", "Diagnose fleet health and classify failing repositories", cmdDiagnose],
   ["guidance", "Audit merge guidance consistency across repositories", cmdGuidance],
+  ["commandments", "Derive or revise external commandments for onboarded repositories", cmdCommandments],
   ["triage", "Inspect PR queue health and transition eligible PRs to for-review", cmdTriage],
   ["status", "Show system status and statistics", cmdStatus],
   ["history", "Show trajectory timing and cost history", cmdHistory],
