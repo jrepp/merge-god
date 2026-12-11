@@ -273,18 +273,14 @@ export function diagnoseFleet(options: DiagnoseFleetOptions): FleetDiagnosticRep
         name,
         path: displayPath,
         enabled: true,
-        healthy: false,
-        category: "dirty_worktree",
-        ownership: "target_repo",
-        summary: `${dirtyFiles.length} tracked dirty file(s) block queue synchronization.`,
+        healthy: true,
+        category: "healthy",
+        ownership: "none",
+        summary: `Healthy (fetch-only sync: ${dirtyFiles.length} tracked local WIP file(s) preserved; agents use isolated worktrees).`,
         dirty_files: dirtyFiles.slice(0, 20),
         last_dashboard_status: lastStatus,
         last_error: null,
-        recommended_commands: [
-          `git -C ${displayPath} status -s`,
-          `git -C ${displayPath} stash push -m "merge-god-admin-remediation"`,
-          `npx tsx pr-loop.ts ${displayPath} --max-iterations 1 --dry-run`,
-        ],
+        recommended_commands: [],
       });
       continue;
     }

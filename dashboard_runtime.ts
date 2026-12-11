@@ -45,6 +45,7 @@ import {
   type WorkflowStateSnapshotDto,
 } from "./dashboard_projections";
 import { prQueueInfoFromPullRequest, prQueueInfoFromRecord, type PrQueueDisplayInfo } from "./pr_queue_display_model";
+import { activePrStateLabel } from "./pr_state";
 import { operatorConfigSchema } from "./schemas/config";
 import { ExecutionPolicy } from "./execution_policy";
 import {
@@ -492,6 +493,7 @@ export class RepoMonitor {
       if (!pr || pr.state !== PRState.OPEN || pr.draft) continue;
       const labelsLower = new Set(pr.labels.map((l) => l.toLowerCase()));
       if (setsIntersect(labelsLower, WIP_LABELS) || labelsLower.has("duplicate")) continue;
+      if (activePrStateLabel(pr.labels) !== null) continue;
 
       const prInfo = prQueueInfoFromPullRequest(pr);
       const mode = getProcessingMode(pr);
@@ -754,8 +756,13 @@ export class RepoMonitor {
     this.logWriter?.logJson({ ...event, repo: this.name });
 
     if (eventType === "startup") {
-      this.status = "running";
-      this.logs.append(`Started monitoring ${this.name}`);
+      if (this.status === "starting" || this.status === "idle") {
+        this.status = "running";
+        this.logs.append(`Started monitoring ${this.name}`);
+      }
+      if (toStr(data["worktree_mode"]) === "fetch_only") {
+        this.logs.append(`Using fetch-only sync (${toNum(data["dirty_files"])} local dirty files preserved)`);
+      }
     } else if (eventType === "iteration") {
       this.handleIteration(data);
     } else if (eventType === "fetch_prs") {
@@ -852,7 +859,7 @@ export class RepoMonitor {
           untagged: asArray(prDetails["untagged"]).map((pr) => prQueueInfoFromRecord(pr)),
         };
       }
-    } else if (action === "complete") {
+    } else if (action === "complete" || action === "sleeping") {
       this.status = "idle";
       this.current_pr = null;
       this.current_action = "Waiting for next cycle";
@@ -867,6 +874,12 @@ export class RepoMonitor {
       this.logs.append(
         `Skipped WIP: PR #${data["pr_number"] ?? "?"} - ${truncate(toStr(data["title"]), 50)} (label: ${toStr(data["wip_label"], "wip")})`,
       );
+    } else if (action === "complete") {
+      const actionable = toNum(data["for_review"]) + toNum(data["for_landing"]);
+      if (actionable === 0) {
+        this.status = "idle";
+        this.current_action = "Waiting for next cycle";
+      }
     }
   }
 

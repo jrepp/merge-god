@@ -417,11 +417,17 @@ export function buildFleetOverview(repos: RepoSnapshot[]): FleetOverviewSnapshot
     (statusCounts["scanning"] ?? 0) +
     (statusCounts["starting"] ?? 0);
   const successRate = processed > 0 ? Math.round((successes / processed) * 100) : null;
-  const riskUnits = problems + confirmations + failingCi + needsSync;
-  const readiness = Math.max(
-    0,
-    Math.min(100, Math.round((1 - Math.min(total, riskUnits) / Math.max(total, 1)) * 100)),
-  );
+  const unhealthyRepos = enabled.filter(
+    (repo) =>
+      repo.is_problem ||
+      repo.pending_confirmation !== null ||
+      isWorkflowProblem(repo) ||
+      (repo.repo_state_summary?.failing_ci ?? 0) > 0,
+  ).length;
+  const readiness =
+    total === 0
+      ? 100
+      : Math.max(0, Math.min(100, Math.round(((total - unhealthyRepos) / total) * 100)));
 
   return {
     total_repos: total,
