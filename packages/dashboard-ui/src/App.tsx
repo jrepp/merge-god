@@ -184,6 +184,7 @@ export function App() {
                 selectedRepoName={route.repoName}
                 nowMs={nowMs}
                 onSelectRepo={(name) => navigate("acolytes", name)}
+                onRestartRepo={restartRepo}
               />
             )}
 

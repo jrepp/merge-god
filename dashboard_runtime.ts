@@ -853,12 +853,23 @@ export class RepoMonitor {
       this.handleMetricEvent(data);
     } else if (eventType === "pi_startup") {
       const modelCfg = asRecord(data["model_config"]);
-      const modelId = toStr(modelCfg["id"] ?? modelCfg["name"]).trim() || null;
+      const piCfg = asRecord(data["pi_configuration"]);
+      const modelId = toStr(modelCfg["id"]).trim() || null;
+      const modelName = toStr(modelCfg["name"]).trim() || null;
       const provider = toStr(data["provider"] ?? modelCfg["provider"]).trim() || null;
+      const api = toStr(modelCfg["api"]).trim() || null;
+      const ctxWin = typeof modelCfg["contextWindow"] === "number" ? modelCfg["contextWindow"] : null;
+      const thinkingLevel = toStr(piCfg["thinking_level"]).trim() || null;
+      const worktreeCwd = toStr(piCfg["cwd"]).trim() || null;
       const piVersion = toStr(data["pi_version"]).trim() || null;
       const current = this.ensureAgentTelemetry();
       if (modelId) current.model = modelId;
+      if (modelName) current.model_name = modelName;
       if (provider) current.provider = provider;
+      if (api) current.api = api;
+      if (ctxWin) current.context_window = ctxWin;
+      if (thinkingLevel) current.thinking_level = thinkingLevel;
+      if (worktreeCwd) current.worktree_path = worktreeCwd;
       if (piVersion) current.pi_version = piVersion;
       current.last_activity_at = nowIso();
     } else if (eventType === "agent_progress") {
@@ -873,12 +884,48 @@ export class RepoMonitor {
       const telemetry = this.ensureAgentTelemetry();
       const ts = nowIso();
       telemetry.last_activity_at = ts;
-      if (action === "tool_started" && tool) {
+      if (action === "turn_started") {
+        telemetry.turns_total = (telemetry.turns_total ?? 0) + 1;
+        const turnIdx = typeof data["turn_index"] === "number" ? data["turn_index"] + 1 : telemetry.turns_total;
+        telemetry.recent_tools = [
+          ...telemetry.recent_tools.slice(-19),
+          { timestamp: ts, action: "turn_started", tool: `turn #${turnIdx}`, detail: "LLM reasoning turn started", success: null },
+        ];
+        this.current_action = `${prPrefix}turn #${turnIdx} reasoning...`;
+      } else if (action === "assistant_turn") {
+        const model = toStr(data["model"]).trim();
+        const provider = toStr(data["provider"]).trim();
+        if (model) telemetry.model = model;
+        if (provider) telemetry.provider = provider;
+        const inTok = toNum(data["input_tokens"]);
+        const outTok = toNum(data["output_tokens"]);
+        const totTok = toNum(data["total_tokens"], inTok + outTok);
+        telemetry.input_tokens = (telemetry.input_tokens ?? 0) + inTok;
+        telemetry.output_tokens = (telemetry.output_tokens ?? 0) + outTok;
+        telemetry.total_tokens = (telemetry.total_tokens ?? 0) + totTok;
+        if (typeof data["cost_usd"] === "number") {
+          telemetry.cost_usd = (telemetry.cost_usd ?? 0) + data["cost_usd"];
+        }
+        telemetry.recent_tools = [
+          ...telemetry.recent_tools.slice(-19),
+          {
+            timestamp: ts,
+            action: "assistant_turn",
+            tool: telemetry.model ?? "model",
+            detail: `${inTok.toLocaleString()} in / ${outTok.toLocaleString()} out (${totTok.toLocaleString()} tok)`,
+            success: true,
+          },
+        ];
+      } else if (action === "tool_started" && tool) {
         telemetry.tool_calls_total += 1;
         telemetry.last_tool = tool;
         telemetry.last_tool_detail = detail;
+        const breakdown = telemetry.tool_breakdown ?? {};
+        const prev = breakdown[tool] ?? { count: 0, failed: 0 };
+        breakdown[tool] = { count: prev.count + 1, failed: prev.failed };
+        telemetry.tool_breakdown = breakdown;
         telemetry.recent_tools = [
-          ...telemetry.recent_tools.slice(-9),
+          ...telemetry.recent_tools.slice(-19),
           { timestamp: ts, action: "tool_started", tool, detail, success: null },
         ];
         this.current_action = detail ? `${prPrefix}${tool}: ${detail}` : `${prPrefix}running ${tool}...`;
@@ -896,11 +943,17 @@ export class RepoMonitor {
         });
       } else if (action === "tool_completed" && tool) {
         const ok = data["success"] !== false;
-        if (!ok) telemetry.tool_calls_failed += 1;
+        if (!ok) {
+          telemetry.tool_calls_failed += 1;
+          const breakdown = telemetry.tool_breakdown ?? {};
+          const prev = breakdown[tool] ?? { count: 0, failed: 0 };
+          breakdown[tool] = { count: prev.count, failed: prev.failed + 1 };
+          telemetry.tool_breakdown = breakdown;
+        }
         telemetry.last_tool = tool;
         if (detail) telemetry.last_tool_detail = detail;
         telemetry.recent_tools = [
-          ...telemetry.recent_tools.slice(-9),
+          ...telemetry.recent_tools.slice(-19),
           { timestamp: ts, action: "tool_completed", tool, detail: detail ?? telemetry.last_tool_detail, success: ok },
         ];
         this.current_action = `${prPrefix}${tool} ${ok ? "completed" : "failed"}${detail ? ` (${detail})` : ""}`;
@@ -919,7 +972,7 @@ export class RepoMonitor {
       } else if (action === "watchdog_restart") {
         telemetry.restarts += 1;
         telemetry.recent_tools = [
-          ...telemetry.recent_tools.slice(-9),
+          ...telemetry.recent_tools.slice(-19),
           { timestamp: ts, action: "watchdog_restart", tool: "watchdog", detail, success: false },
         ];
         this.current_action = `${prPrefix}watchdog restarted pi${detail ? ` (${detail})` : ""}`;
@@ -1009,10 +1062,21 @@ export class RepoMonitor {
     if (!this.agentTelemetry) {
       this.agentTelemetry = {
         model: null,
+        model_name: null,
         provider: null,
+        api: null,
+        context_window: null,
+        thinking_level: null,
         pi_version: null,
+        worktree_path: null,
+        turns_total: 0,
+        input_tokens: 0,
+        output_tokens: 0,
+        total_tokens: 0,
+        cost_usd: null,
         tool_calls_total: 0,
         tool_calls_failed: 0,
+        tool_breakdown: {},
         restarts: 0,
         last_tool: null,
         last_tool_detail: null,
