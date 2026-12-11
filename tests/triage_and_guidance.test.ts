@@ -8,6 +8,8 @@ import path from "node:path";
 import { auditFleetGuidance, auditSingleRepoGuidance, discoverRepoSkills } from "../guidance_audit";
 import { evaluatePrForTriage } from "../triage";
 import { buildPiExtensionInjection, discoverAdditionalSkillDirs } from "../coordination";
+import { getMergeRules } from "../pr-loop";
+import { parseOperatorConfig } from "../schemas/config";
 import { CIStatus, PRState, createCICheck, createPullRequest } from "../models";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
@@ -130,6 +132,45 @@ describe("PR triage, merge guidance audit, and repo skill discovery", () => {
       assert.ok(idx > 0);
       assert.equal(injection.cli_args[idx + 1], skillDir);
       assert.equal(injection.cli_args[injection.cli_args.length - 1], "review pr");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("config.yaml skills and guidance point merge-god at repo-specific markdown rules and skill files", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "mg-cfg-guidance-"));
+    try {
+      mkdirSync(path.join(root, "docs"), { recursive: true });
+      mkdirSync(path.join(root, ".agents", "skills", "custom-review"), { recursive: true });
+      writeFileSync(path.join(root, "docs", "merge-guidance.md"), "# Merge Guidance\nAlways run unit tests.\n");
+      writeFileSync(path.join(root, ".agents", "skills", "custom-review", "SKILL.md"), "# Custom Review\n");
+      writeFileSync(path.join(root, "AGENTS.md"), "# AGENTS\n");
+      writeFileSync(path.join(root, "CONTRIBUTING.md"), "# Contributing\n");
+
+      const cfg = parseOperatorConfig({
+        guidance: "docs/merge-guidance.md",
+        skills: [".agents/skills/custom-review/SKILL.md"],
+        repos: [{ name: "org/custom", path: root, skills: [".agents/skills/custom-review"] }],
+      });
+      assert.equal(cfg.guidance, "docs/merge-guidance.md");
+      assert.deepEqual(cfg.skills, [".agents/skills/custom-review/SKILL.md"]);
+
+      const rules = getMergeRules(root, "docs/merge-guidance.md");
+      assert.match(rules, /Source: `docs\/merge-guidance\.md`/);
+      assert.match(rules, /Always run unit tests\./);
+
+      const resolvedSkills = discoverAdditionalSkillDirs(root, [".agents/skills/custom-review/SKILL.md"]);
+      assert.deepEqual(resolvedSkills, [path.join(root, ".agents", "skills", "custom-review", "SKILL.md")]);
+
+      const audit = auditSingleRepoGuidance({
+        name: "org/custom",
+        repoPath: root,
+        enabled: true,
+        configuredGuidance: "docs/merge-guidance.md",
+        configuredSkills: [".agents/skills/custom-review/SKILL.md"],
+      });
+      assert.equal(audit.compliant, true);
+      assert.equal(audit.rules_file, "docs/merge-guidance.md");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

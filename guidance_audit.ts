@@ -103,6 +103,8 @@ export function auditSingleRepoGuidance(opts: {
   name: string;
   repoPath: string;
   enabled: boolean;
+  configuredGuidance?: string | null;
+  configuredSkills?: string[];
   bundle?: boolean;
 }): RepoGuidanceAudit {
   const displayPath = opts.bundle ? `<repo:${opts.name}>` : opts.repoPath;
@@ -145,8 +147,18 @@ export function auditSingleRepoGuidance(opts: {
 
   let rulesFile: string | null = null;
   let rulesCanonical = false;
+  const configuredGuidance = opts.configuredGuidance?.trim() || null;
+  const configuredGuidancePath = configuredGuidance ? resolve(opts.repoPath, configuredGuidance) : null;
   const canonicalPath = join(opts.repoPath, CANONICAL_RULES_FILE);
-  if (existsSync(canonicalPath)) {
+  if (configuredGuidance && configuredGuidancePath && existsSync(configuredGuidancePath)) {
+    rulesFile = configuredGuidance;
+    rulesCanonical = true;
+    const text = readFileSync(configuredGuidancePath, "utf8").trim();
+    if (!text) {
+      drift.push("empty_commandments");
+      recommendations.push(`Populate ${configuredGuidance} with merge-gate rules.`);
+    }
+  } else if (existsSync(canonicalPath)) {
     rulesFile = CANONICAL_RULES_FILE;
     rulesCanonical = true;
     const text = readFileSync(canonicalPath, "utf8").trim();
@@ -159,10 +171,10 @@ export function auditSingleRepoGuidance(opts: {
     if (legacy) {
       rulesFile = legacy;
       drift.push("legacy_rules_alias");
-      recommendations.push(`Rename ${legacy} to canonical ${CANONICAL_RULES_FILE}.`);
+      recommendations.push(`Rename ${legacy} to canonical ${CANONICAL_RULES_FILE} or set guidance in config.yaml.`);
     } else {
       drift.push("missing_commandments");
-      recommendations.push(`Add canonical ${CANONICAL_RULES_FILE} defining merge-gate and validation expectations.`);
+      recommendations.push(`Add ${CANONICAL_RULES_FILE} or point guidance in config.yaml to a repo-local markdown/YAML rule file.`);
     }
   }
 
@@ -179,6 +191,13 @@ export function auditSingleRepoGuidance(opts: {
   }
 
   const { skillDirs, skills } = discoverRepoSkills(opts.repoPath);
+  for (const configuredSkill of opts.configuredSkills ?? []) {
+    const abs = resolve(opts.repoPath, configuredSkill);
+    if (existsSync(abs) && !skills.includes(configuredSkill)) {
+      skills.push(configuredSkill);
+    }
+  }
+  skills.sort();
 
   return {
     name: opts.name,
@@ -205,16 +224,23 @@ export function auditFleetGuidance(options: {
   const config = parseOperatorConfig(rawYaml);
   const bundle = Boolean(options.bundle);
 
+  const defaultSkills = Array.isArray(config.skills) ? config.skills : [];
+  const defaultGuidance = typeof config.guidance === "string" ? config.guidance : null;
+
   const repos: RepoGuidanceAudit[] = [];
   for (const entry of config.repos) {
     const repoPath = typeof entry.path === "string" ? entry.path : "";
     const name = typeof entry.name === "string" && entry.name.trim() ? entry.name : basename(repoPath || "unknown");
     if (options.repoFilter && name !== options.repoFilter) continue;
+    const repoSkills = Array.isArray(entry.skills) ? entry.skills : [];
+    const repoGuidance = typeof entry.guidance === "string" ? entry.guidance : defaultGuidance;
     repos.push(
       auditSingleRepoGuidance({
         name,
         repoPath,
         enabled: entry.enabled !== false,
+        configuredGuidance: repoGuidance,
+        configuredSkills: [...defaultSkills, ...repoSkills],
         bundle,
       }),
     );

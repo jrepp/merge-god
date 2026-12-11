@@ -271,6 +271,8 @@ export class RepoMonitor {
   readonly enabled: boolean;
   readonly watchIssues: boolean;
   readonly interactive: boolean;
+  readonly skills: string[];
+  readonly guidance: string | null;
   private readonly onChange: ((event: RepoMonitorChangeEvent) => void) | null;
 
   process: ChildProcess | null = null;
@@ -325,6 +327,11 @@ export class RepoMonitor {
     this.enabled = opts.repoConfig["enabled"] !== false;
     this.watchIssues = Boolean(opts.repoConfig["watch_issues"]);
     this.interactive = opts.repoConfig["interactive"] !== false;
+    this.skills = asArray(opts.repoConfig["skills"])
+      .map((s) => toStr(s).trim())
+      .filter(Boolean);
+    const guidanceRaw = toStr(opts.repoConfig["guidance"]).trim();
+    this.guidance = guidanceRaw.length > 0 ? guidanceRaw : null;
 
     if (this.db) {
       this.recoverStateFromDb();
@@ -590,6 +597,17 @@ export class RepoMonitor {
     }
   }
 
+  private childEnv(): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    if (this.skills.length > 0) {
+      env["MERGE_GOD_SKILLS"] = JSON.stringify(this.skills);
+    }
+    if (this.guidance) {
+      env["MERGE_GOD_GUIDANCE"] = this.guidance;
+    }
+    return env;
+  }
+
   start(extraArgs: string[] = []): boolean {
     if (!this.enabled) {
       this.status = "disabled";
@@ -614,6 +632,7 @@ export class RepoMonitor {
 
       const child = spawn(process.execPath, args, {
         stdio: ["pipe", "pipe", "pipe"],
+        env: this.childEnv(),
       });
       this.process = child;
       child.stdout?.setEncoding("utf8");
@@ -665,6 +684,7 @@ export class RepoMonitor {
 
       const child = spawn(process.execPath, args, {
         stdio: ["pipe", "pipe", "pipe"],
+        env: this.childEnv(),
       });
       this.process = child;
       child.stdout?.setEncoding("utf8");
@@ -1260,15 +1280,28 @@ export class DashboardController {
     }
 
     const doormatConfig = asRecord(cfg["doormat"]);
+    const defaultSkills = asArray(cfg["skills"])
+      .map((s) => toStr(s).trim())
+      .filter(Boolean);
+    const defaultGuidance = toStr(cfg["guidance"]).trim() || null;
     this.monitors = [];
 
     for (const repoRaw of repos) {
-      const repoConfig = asRecord(repoRaw);
+      const repoConfig = { ...asRecord(repoRaw) };
       if (typeof repoConfig["path"] !== "string") continue;
       if (typeof repoConfig["name"] !== "string") {
         repoConfig["name"] = basename(repoConfig["path"]);
       }
       if (repoConfig["enabled"] === undefined) repoConfig["enabled"] = true;
+      const repoSkills = asArray(repoConfig["skills"])
+        .map((s) => toStr(s).trim())
+        .filter(Boolean);
+      if (defaultSkills.length > 0 || repoSkills.length > 0) {
+        repoConfig["skills"] = [...defaultSkills, ...repoSkills];
+      }
+      if (repoConfig["guidance"] === undefined && defaultGuidance) {
+        repoConfig["guidance"] = defaultGuidance;
+      }
 
       const monitor = new RepoMonitor({
         repoConfig,

@@ -1595,9 +1595,16 @@ const MERGE_RULE_FILES = [
   ".merge-rules.yml",
 ];
 
-/** Load repo-local merge rules, if the repository defines them. */
-export function getMergeRules(repoPath = process.cwd()): string {
-  for (const filename of MERGE_RULE_FILES) {
+/** Load repo-local merge rules (explicit `--guidance` / `MERGE_GOD_GUIDANCE` first, then `commandments.yaml` aliases). */
+export function getMergeRules(
+  repoPath = process.cwd(),
+  explicitGuidancePath = process.env["MERGE_GOD_GUIDANCE"],
+): string {
+  const candidates = explicitGuidancePath?.trim()
+    ? [explicitGuidancePath.trim(), ...MERGE_RULE_FILES]
+    : MERGE_RULE_FILES;
+
+  for (const filename of candidates) {
     const filepath = resolve(repoPath, filename);
     if (!existsSync(filepath)) continue;
 
@@ -1605,18 +1612,21 @@ export function getMergeRules(repoPath = process.cwd()): string {
       const raw = readFileSync(filepath, "utf8").trim();
       if (!raw) return "";
 
-      try {
-        const parsed = YAML.parse(raw);
-        if (!hasGuidanceValue(parsed)) {
-          logJson("merge_rules", { action: "empty", file: filename });
-          return "";
+      const isYaml = /\.(ya?ml)$/i.test(filename);
+      if (isYaml) {
+        try {
+          const parsed = YAML.parse(raw);
+          if (!hasGuidanceValue(parsed)) {
+            logJson("merge_rules", { action: "empty", file: filename });
+            return "";
+          }
+        } catch (e) {
+          logJson("merge_rules", {
+            action: "parse_warning",
+            file: filename,
+            error: errMsg(e),
+          });
         }
-      } catch (e) {
-        logJson("merge_rules", {
-          action: "parse_warning",
-          file: filename,
-          error: errMsg(e),
-        });
       }
 
       logJson("merge_rules", { action: "loaded", file: filename, size: raw.length });

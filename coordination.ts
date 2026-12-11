@@ -459,20 +459,59 @@ export function piModelSelectionFromEnv(env: NodeJS.ProcessEnv): PiModelSelectio
   return { provider: value("PI_PROVIDER"), model: value("PI_MODEL") };
 }
 
-/** Discover non-default repo-local skill directories (e.g. `skills-src`) to pass via `--skill`. */
-export function discoverAdditionalSkillDirs(repoPath: string): string[] {
-  const dirs: string[] = [];
-  for (const rel of ["skills-src"]) {
-    const candidate = path.join(repoPath, rel);
+/** Parse configured skill paths from `MERGE_GOD_SKILLS` env var (JSON array or path-delimiter list). */
+export function parseConfiguredSkillsEnv(raw: string | undefined): string[] {
+  if (!raw || !raw.trim()) return [];
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("[")) {
     try {
-      if (existsSync(candidate) && statSync(candidate).isDirectory()) {
-        dirs.push(candidate);
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        return parsed.filter((item): item is string => typeof item === "string" && item.trim().length > 0).map((s) => s.trim());
       }
+    } catch {
+      // fall back to delimiter split
+    }
+  }
+  return trimmed
+    .split(path.delimiter)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Discover repo-local and explicitly configured skill files/directories to pass
+ * to `pi` via `--skill <path>`.
+ */
+export function discoverAdditionalSkillDirs(
+  repoPath: string,
+  configuredSkills: string[] = parseConfiguredSkillsEnv(process.env["MERGE_GOD_SKILLS"]),
+): string[] {
+  const seen = new Set<string>();
+  const resolved: string[] = [];
+
+  const addIfExists = (candidate: string, requireDir: boolean): void => {
+    const abs = path.isAbsolute(candidate) ? candidate : path.resolve(repoPath, candidate);
+    if (seen.has(abs)) return;
+    try {
+      if (!existsSync(abs)) return;
+      const st = statSync(abs);
+      if (requireDir && !st.isDirectory()) return;
+      if (!st.isDirectory() && !st.isFile()) return;
+      seen.add(abs);
+      resolved.push(abs);
     } catch {
       // ignore unreadable path
     }
+  };
+
+  for (const entry of configuredSkills) {
+    addIfExists(entry, false);
   }
-  return dirs;
+  for (const rel of ["skills-src"]) {
+    addIfExists(rel, true);
+  }
+  return resolved;
 }
 
 export interface PiExtensionInjectionPlan {
