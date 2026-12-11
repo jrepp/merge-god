@@ -10,6 +10,10 @@ export const repositoryConfigSchema = z.looseObject({
   skills: z.array(z.string().trim().min(1)).optional(),
   guidance: z.string().trim().min(1).optional(),
   external_commandments: z.string().trim().min(1).optional(),
+  max_agent_minutes: z.number().positive().optional(),
+  max_tool_calls: z.number().int().positive().optional(),
+  pi_stall_seconds: z.number().positive().optional(),
+  pi_max_restarts: z.number().int().min(0).optional(),
 });
 
 export const operatorConfigSchema = z.looseObject({
@@ -17,6 +21,10 @@ export const operatorConfigSchema = z.looseObject({
   skills: z.array(z.string().trim().min(1)).optional(),
   guidance: z.string().trim().min(1).optional(),
   commandments_dir: z.string().trim().min(1).optional(),
+  max_agent_minutes: z.number().positive().optional(),
+  max_tool_calls: z.number().int().positive().optional(),
+  pi_stall_seconds: z.number().positive().optional(),
+  pi_max_restarts: z.number().int().min(0).optional(),
 });
 
 export type RepositoryConfig = z.infer<typeof repositoryConfigSchema>;
