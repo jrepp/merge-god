@@ -273,6 +273,8 @@ export class RepoMonitor {
   readonly interactive: boolean;
   readonly skills: string[];
   readonly guidance: string | null;
+  readonly externalCommandments: string | null;
+  readonly commandmentsDir: string | null;
   private readonly onChange: ((event: RepoMonitorChangeEvent) => void) | null;
 
   process: ChildProcess | null = null;
@@ -332,6 +334,10 @@ export class RepoMonitor {
       .filter(Boolean);
     const guidanceRaw = toStr(opts.repoConfig["guidance"]).trim();
     this.guidance = guidanceRaw.length > 0 ? guidanceRaw : null;
+    const extCmdRaw = toStr(opts.repoConfig["external_commandments"]).trim();
+    this.externalCommandments = extCmdRaw.length > 0 ? extCmdRaw : null;
+    const cmdDirRaw = toStr(opts.repoConfig["commandments_dir"]).trim();
+    this.commandmentsDir = cmdDirRaw.length > 0 ? cmdDirRaw : null;
 
     if (this.db) {
       this.recoverStateFromDb();
@@ -598,12 +604,18 @@ export class RepoMonitor {
   }
 
   private childEnv(): NodeJS.ProcessEnv {
-    const env: NodeJS.ProcessEnv = { ...process.env };
+    const env: NodeJS.ProcessEnv = { ...process.env, MERGE_GOD_REPO_NAME: this.name };
     if (this.skills.length > 0) {
       env["MERGE_GOD_SKILLS"] = JSON.stringify(this.skills);
     }
     if (this.guidance) {
       env["MERGE_GOD_GUIDANCE"] = this.guidance;
+    }
+    if (this.externalCommandments) {
+      env["MERGE_GOD_EXTERNAL_COMMANDMENTS"] = this.externalCommandments;
+    }
+    if (this.commandmentsDir) {
+      env["MERGE_GOD_COMMANDMENTS_DIR"] = this.commandmentsDir;
     }
     return env;
   }
@@ -1358,6 +1370,7 @@ export class DashboardController {
       .map((s) => toStr(s).trim())
       .filter(Boolean);
     const defaultGuidance = toStr(cfg["guidance"]).trim() || null;
+    const defaultCommandmentsDir = toStr(cfg["commandments_dir"]).trim() || null;
     this.monitors = [];
 
     for (const repoRaw of repos) {
@@ -1375,6 +1388,9 @@ export class DashboardController {
       }
       if (repoConfig["guidance"] === undefined && defaultGuidance) {
         repoConfig["guidance"] = defaultGuidance;
+      }
+      if (repoConfig["commandments_dir"] === undefined && defaultCommandmentsDir) {
+        repoConfig["commandments_dir"] = defaultCommandmentsDir;
       }
 
       const monitor = new RepoMonitor({

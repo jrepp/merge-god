@@ -79,3 +79,6 @@ docs/_build/
 site/dist/
 site/node_modules/
 site/.astro/
+
+# Local derived external commandments & runtime artifacts
+.merge-god/

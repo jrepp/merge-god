@@ -45,6 +45,11 @@ import {
   dryRunFromEnv,
   type OperationTrace,
 } from "./execution_policy";
+import {
+  formatExternalCommandmentsForPrompt,
+  loadOrDeriveExternalCommandments,
+  MAX_GUIDANCE_CHARS,
+} from "./external_commandments";
 import { validateGitRef } from "./git_ref";
 import { analyzeCiStatus, gatherPrContextFromSource } from "./pr_context_gatherer";
 import { GhCliPullRequestContextSource } from "./pr_context_source";
@@ -1642,6 +1647,12 @@ const MERGE_RULE_FILES = [
 export function getMergeRules(
   repoPath = process.cwd(),
   explicitGuidancePath = process.env["MERGE_GOD_GUIDANCE"],
+  externalCommandmentsOpts?: {
+    repoName?: string;
+    explicitPath?: string;
+    commandmentsDir?: string;
+    deriveIfMissing?: boolean;
+  },
 ): string {
   const candidates = explicitGuidancePath?.trim()
     ? [explicitGuidancePath.trim(), ...MERGE_RULE_FILES]
@@ -1652,13 +1663,16 @@ export function getMergeRules(
     if (!existsSync(filepath)) continue;
 
     try {
-      const raw = readFileSync(filepath, "utf8").trim();
-      if (!raw) return "";
+      const rawFull = readFileSync(filepath, "utf8").trim();
+      if (!rawFull) return "";
+      const raw = rawFull.length > MAX_GUIDANCE_CHARS
+        ? `${rawFull.slice(0, MAX_GUIDANCE_CHARS)}\n\n...[truncated to ${MAX_GUIDANCE_CHARS} chars; use external commandments for compact derived rules]`
+        : rawFull;
 
       const isYaml = /\.(ya?ml)$/i.test(filename);
       if (isYaml) {
         try {
-          const parsed = YAML.parse(raw);
+          const parsed = YAML.parse(rawFull);
           if (!hasGuidanceValue(parsed)) {
             logJson("merge_rules", { action: "empty", file: filename });
             return "";
@@ -1672,7 +1686,8 @@ export function getMergeRules(
         }
       }
 
-      logJson("merge_rules", { action: "loaded", file: filename, size: raw.length });
+      logJson("merge_rules", { action: "loaded", file: filename, size: raw.length, truncated: rawFull.length > MAX_GUIDANCE_CHARS });
+      const fence = isYaml ? "yaml" : "markdown";
       return [
         `Source: \`${filename}\``,
         "",
@@ -1682,13 +1697,38 @@ export function getMergeRules(
         "Failed gates may trigger remediation when the configured mode allows it.",
         "Workflow-IR references define preferred executable gate workflows; run supported local refs and remote Git refs pinned to immutable commit hashes, and report unsupported or unpinned refs as skipped evidence.",
         "",
-        "```yaml",
+        `\`\`\`${fence}`,
         raw,
         "```",
       ].join("\n");
     } catch (e) {
       logJson("merge_rules", { action: "read_error", file: filename, error: errMsg(e) });
       return "";
+    }
+  }
+
+  // Fall back to external commandments (for external repos without in-repo commandments.yaml)
+  const extExplicit = externalCommandmentsOpts?.explicitPath ?? process.env["MERGE_GOD_EXTERNAL_COMMANDMENTS"];
+  const extDir = externalCommandmentsOpts?.commandmentsDir ?? process.env["MERGE_GOD_COMMANDMENTS_DIR"];
+  if (extExplicit || extDir || externalCommandmentsOpts?.deriveIfMissing) {
+    const repoName = externalCommandmentsOpts?.repoName ?? process.env["MERGE_GOD_REPO_NAME"] ?? basename(repoPath);
+    try {
+      const { filePath, doc, created } = loadOrDeriveExternalCommandments({
+        repoName,
+        repoPath,
+        explicitPath: extExplicit,
+        commandmentsDir: extDir,
+        persist: true,
+      });
+      logJson("merge_rules", {
+        action: created ? "derived_external" : "loaded_external",
+        file: filePath,
+        revision: doc.revision,
+        rules: doc.rules.length,
+      });
+      return formatExternalCommandmentsForPrompt(doc, basename(filePath));
+    } catch (e) {
+      logJson("merge_rules", { action: "external_error", error: errMsg(e) });
     }
   }
 

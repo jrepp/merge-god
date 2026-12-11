@@ -9,12 +9,14 @@ export const repositoryConfigSchema = z.looseObject({
   interactive: z.boolean().optional(),
   skills: z.array(z.string().trim().min(1)).optional(),
   guidance: z.string().trim().min(1).optional(),
+  external_commandments: z.string().trim().min(1).optional(),
 });
 
 export const operatorConfigSchema = z.looseObject({
   repos: z.array(repositoryConfigSchema),
   skills: z.array(z.string().trim().min(1)).optional(),
   guidance: z.string().trim().min(1).optional(),
+  commandments_dir: z.string().trim().min(1).optional(),
 });
 
 export type RepositoryConfig = z.infer<typeof repositoryConfigSchema>;
