@@ -76,7 +76,28 @@ export function AgentActivityView({
         >
           <p className="font-mono text-xs text-[var(--color-text-muted)]">
             Prompt scroll: {activeRepo.current_agent_invocation.prompt_size} chars
+            {activeRepo.agent_telemetry?.model ? ` · Model: ${activeRepo.agent_telemetry.model}` : ""}
+            {activeRepo.agent_telemetry ? ` · Tools: ${activeRepo.agent_telemetry.tool_calls_total} (${activeRepo.agent_telemetry.tool_calls_failed} err)` : ""}
+            {activeRepo.agent_telemetry && activeRepo.agent_telemetry.restarts > 0 ? ` · Restarts: ${activeRepo.agent_telemetry.restarts}` : ""}
           </p>
+          {activeRepo.agent_telemetry && activeRepo.agent_telemetry.recent_tools.length > 0 && (
+            <div className="mt-3 space-y-1 border-t border-[var(--color-border)]/50 pt-2">
+              <p className="font-mono text-[11px] uppercase tracking-wider text-[var(--color-text-subtle)]">
+                Live Tool Trace
+              </p>
+              {[...activeRepo.agent_telemetry.recent_tools].reverse().map((entry, idx) => (
+                <div key={`${entry.timestamp}-${idx}`} className="flex items-center gap-2 font-mono text-xs">
+                  <span className="text-[var(--color-text-subtle)]">{formatClock(entry.timestamp)}</span>
+                  <span className={entry.success === false ? "text-[var(--color-red)]" : "text-[var(--color-primary-bright)]"}>
+                    {entry.tool}
+                  </span>
+                  <span className="truncate text-[var(--color-text-muted)]">
+                    {entry.detail ?? entry.action}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </OrnateFrame>
       )}
 

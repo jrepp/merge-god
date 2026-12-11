@@ -168,8 +168,9 @@ export interface PiAgentTurnMeasurement {
 }
 
 export interface PiAgentProgress {
-  action: "agent_started" | "tool_started" | "tool_completed";
+  action: "agent_started" | "tool_started" | "tool_completed" | "watchdog_restart";
   tool?: string;
+  detail?: string;
   success?: boolean;
 }
 
@@ -367,7 +368,7 @@ export function piAgentCompletionTelemetry(
   };
 }
 
-/** Reduce pi's verbose JSON event stream to safe, operator-facing progress. */
+/** Reduce pi's verbose JSON event stream to safe, operator-facing progress without leaking tool arguments or output. */
 export function piAgentProgressFromRuntimeEvent(value: unknown): PiAgentProgress | null {
   if (typeof value !== "object" || value === null) return null;
   const event = value as Record<string, unknown>;
@@ -1779,6 +1780,10 @@ export async function runPiAgent(
         stderr += stderr.endsWith("\n") || stderr.length === 0 ? stallMsg : `\n${stallMsg}`;
         if (canRestart) {
           restarts += 1;
+          progressObserver?.({
+            action: "watchdog_restart",
+            detail: `restarted after ${stallTimeoutSeconds}s stall (${restarts}/${maxRestarts})`,
+          });
           continue;
         }
       }
