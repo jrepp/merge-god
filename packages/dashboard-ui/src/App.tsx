@@ -1,22 +1,15 @@
 import { useEffect, useState } from "react";
-import {
-  Activity,
-  Bot,
-  GitPullRequest,
-  Pause,
-  Play,
-  Radio,
-  RefreshCw,
-} from "lucide-react";
 import { useDashboardStream } from "./hooks/useDashboardStream";
+import { buildPath, useDashboardRoute, type PageId } from "./hooks/useRoute";
 import { formatUptime } from "./lib/format";
 import { ConfirmationBanner } from "./components/ConfirmationBanner";
-import { FleetOverview } from "./components/FleetOverview";
+import { SanctumOverviewPage } from "./components/SanctumOverviewPage";
+import { SectorsPage } from "./components/SectorsPage";
+import { LedgerPage } from "./components/LedgerPage";
 import { RepoDetailView } from "./components/RepoDetailView";
 import { AgentActivityView } from "./components/AgentActivityView";
-import { Logo } from "./components/Logo";
-
-type TabId = "fleet" | "repos" | "agents";
+import { DecreesPage } from "./components/DecreesPage";
+import { MergeTridentMark, OrnateFrame } from "./components/SacredSigil";
 
 export function App() {
   const {
@@ -32,8 +25,7 @@ export function App() {
     stopRepo,
   } = useDashboardStream();
 
-  const [tab, setTab] = useState<TabId>("fleet");
-  const [selectedRepo, setSelectedRepo] = useState<string | null>(null);
+  const { route, navigate } = useDashboardRoute();
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [refreshing, setRefreshing] = useState(false);
 
@@ -41,11 +33,6 @@ export function App() {
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
-
-  const handleSelectRepo = (name: string) => {
-    setSelectedRepo(name);
-    setTab("repos");
-  };
 
   const handleRefreshAll = async () => {
     setRefreshing(true);
@@ -57,118 +44,147 @@ export function App() {
   };
 
   const uptimeMs = snapshot ? Math.max(0, nowMs - Date.parse(snapshot.started_at)) : 0;
+  const pendingCount = snapshot?.pending_confirmations.length ?? 0;
 
   return (
     <div className="min-h-screen bg-[var(--color-bg)] text-[var(--color-text)]">
-      <header className="sticky top-0 z-20 border-b border-[var(--color-border-subtle)] bg-[var(--color-bg)]/85 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <div className="flex items-center gap-3">
-            <Logo size={32} />
+      <header className="sticky top-0 z-20 border-b border-[var(--color-border)] bg-[var(--color-bg)]/92 backdrop-blur-md">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-5 py-3">
+          {/* Brand Altar */}
+          <a
+            href="/"
+            onClick={(e) => {
+              e.preventDefault();
+              navigate("sanctum");
+            }}
+            className="flex items-center gap-3.5"
+          >
+            <MergeTridentMark size={40} />
             <div>
-              <h1 className="text-sm font-bold tracking-tight text-[var(--color-text)]">
-                merge<span className="mg-gradient-text">-god</span>{" "}
-                <span className="font-normal text-[var(--color-text-muted)]">Live Control Plane</span>
+              <h1 className="font-display text-lg font-extrabold tracking-[0.14em] uppercase">
+                <span className="mg-chiseled-gold">MERGE-GOD</span>
               </h1>
               <p className="font-mono text-xs text-[var(--color-text-subtle)]">
-                Uptime {formatUptime(uptimeMs)} · {snapshot ? `${snapshot.fleet.total_repos} repos` : "connecting..."}
+                UPTIME {formatUptime(uptimeMs)} ◆{" "}
+                {snapshot ? `${snapshot.fleet.total_repos} VAULTS` : "SUMMONING STREAM..."}
               </p>
             </div>
-          </div>
+          </a>
 
-          <nav className="flex items-center gap-1 rounded-full border border-[var(--color-border-subtle)] bg-[var(--color-surface)] p-1">
-            <TabButton
-              active={tab === "fleet"}
-              onClick={() => setTab("fleet")}
-              icon={<Activity className="h-3.5 w-3.5" />}
-              label="Fleet"
-            />
-            <TabButton
-              active={tab === "repos"}
-              onClick={() => setTab("repos")}
-              icon={<GitPullRequest className="h-3.5 w-3.5" />}
-              label="Repositories"
-            />
-            <TabButton
-              active={tab === "agents"}
-              onClick={() => setTab("agents")}
-              icon={<Bot className="h-3.5 w-3.5" />}
-              label="Agents"
+          {/* Page-based Journey Navigation */}
+          <nav
+            aria-label="Sanctum Pages"
+            className="flex flex-wrap items-center border border-[var(--color-border)] bg-[var(--color-bg-elevated)] p-0.5"
+          >
+            <NavLink page="sanctum" active={route.page === "sanctum"} onNavigate={navigate} glyph="☉" label="Sanctum" />
+            <NavLink page="sectors" active={route.page === "sectors"} onNavigate={navigate} glyph="◈" label="Sectors" />
+            <NavLink page="ledger" active={route.page === "ledger"} onNavigate={navigate} glyph="≡" label="Ledger" />
+            <NavLink page="vaults" active={route.page === "vaults"} onNavigate={navigate} glyph="⚔" label="Vaults" />
+            <NavLink page="acolytes" active={route.page === "acolytes"} onNavigate={navigate} glyph="✦" label="Acolytes" />
+            <NavLink
+              page="decrees"
+              active={route.page === "decrees"}
+              onNavigate={navigate}
+              glyph="⚑"
+              label={pendingCount > 0 ? `Decrees (${pendingCount})` : "Decrees"}
+              alert={pendingCount > 0}
             />
           </nav>
 
+          {/* Controls */}
           <div className="flex items-center gap-2">
             <StreamPill status={status} />
             <button
               type="button"
               onClick={() => setPaused(!paused)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-xs font-medium text-[var(--color-text)] transition hover:border-[var(--color-primary)] hover:bg-[var(--color-surface-2)]"
+              className="sanctum-btn px-3 py-1.5 text-xs"
             >
-              {paused ? (
-                <Play className="h-3.5 w-3.5 text-[var(--color-primary-bright)]" />
-              ) : (
-                <Pause className="h-3.5 w-3.5 text-[var(--color-amber)]" />
-              )}
-              {paused ? "Resume" : "Pause"}
+              {paused ? "▶ Resume" : "❚❚ Freeze"}
             </button>
             <button
               type="button"
               disabled={refreshing}
               onClick={() => void handleRefreshAll()}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-xs font-medium text-[var(--color-text)] transition hover:border-[var(--color-primary)] hover:bg-[var(--color-surface-2)] disabled:opacity-50"
+              className="sanctum-btn sanctum-btn-gold px-3.5 py-1.5 text-xs"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-              Refresh
+              {refreshing ? "Invoking..." : "↻ Refresh"}
             </button>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl space-y-6 px-4 py-6">
+      <main className="mx-auto max-w-7xl space-y-6 px-5 py-6">
         {lastError && (
-          <div className="rounded-xl border border-[var(--color-red)]/40 bg-[var(--color-red)]/10 px-4 py-2.5 text-xs text-[var(--color-red)]">
-            Stream error: {lastError}
-          </div>
+          <OrnateFrame variant="crimson" title="Stream Disturbance">
+            <p className="font-mono text-xs text-[var(--color-red)]">{lastError}</p>
+          </OrnateFrame>
         )}
 
         {!snapshot ? (
-          <div className="mg-card flex flex-col items-center justify-center py-24 text-center">
-            <Radio className="h-8 w-8 animate-pulse text-[var(--color-primary-bright)]" />
-            <p className="mt-3 text-sm font-medium text-[var(--color-text)]">Connecting to live SSE stream...</p>
+          <OrnateFrame className="py-20 text-center">
+            <div className="mx-auto mb-3 flex justify-center">
+              <MergeTridentMark size={56} />
+            </div>
+            <p className="font-display text-sm font-bold tracking-[0.18em] text-[var(--color-primary-bright)] uppercase">
+              Opening Conduit to the Sanctum...
+            </p>
             <p className="mt-1 font-mono text-xs text-[var(--color-text-subtle)]">GET /api/events</p>
-          </div>
+          </OrnateFrame>
         ) : (
           <>
-            <ConfirmationBanner
-              confirmations={snapshot.pending_confirmations}
-              onConfirm={confirmRepo}
-            />
-
-            {tab === "fleet" && (
-              <FleetOverview
-                snapshot={snapshot}
-                nowMs={nowMs}
-                onSelectRepo={handleSelectRepo}
+            {route.page !== "decrees" && (
+              <ConfirmationBanner
+                confirmations={snapshot.pending_confirmations}
+                onConfirm={confirmRepo}
               />
             )}
 
-            {tab === "repos" && (
+            {route.page === "sanctum" && (
+              <SanctumOverviewPage snapshot={snapshot} onNavigate={navigate} />
+            )}
+
+            {route.page === "sectors" && (
+              <SectorsPage
+                repos={snapshot.repos}
+                nowMs={nowMs}
+                onSelectRepo={(name) => navigate("vaults", name)}
+              />
+            )}
+
+            {route.page === "ledger" && (
+              <LedgerPage
+                priorityWork={snapshot.priority_work}
+                recentSignals={snapshot.recent_signals}
+                nowMs={nowMs}
+                onSelectRepo={(name) => navigate("vaults", name)}
+              />
+            )}
+
+            {route.page === "vaults" && (
               <RepoDetailView
                 repos={snapshot.repos}
-                selectedRepoName={selectedRepo}
+                selectedRepoName={route.repoName}
                 nowMs={nowMs}
-                onSelectRepo={setSelectedRepo}
+                onSelectRepo={(name) => navigate("vaults", name)}
                 onRefreshRepo={refreshRepo}
                 onStartRepo={startRepo}
                 onStopRepo={stopRepo}
               />
             )}
 
-            {tab === "agents" && (
+            {route.page === "acolytes" && (
               <AgentActivityView
                 repos={snapshot.repos}
-                selectedRepoName={selectedRepo}
+                selectedRepoName={route.repoName}
                 nowMs={nowMs}
-                onSelectRepo={setSelectedRepo}
+                onSelectRepo={(name) => navigate("acolytes", name)}
+              />
+            )}
+
+            {route.page === "decrees" && (
+              <DecreesPage
+                confirmations={snapshot.pending_confirmations}
+                onConfirm={confirmRepo}
               />
             )}
           </>
@@ -178,44 +194,53 @@ export function App() {
   );
 }
 
-function TabButton({
+function NavLink({
+  page,
   active,
-  onClick,
-  icon,
+  onNavigate,
+  glyph,
   label,
+  alert = false,
 }: {
+  page: PageId;
   active: boolean;
-  onClick: () => void;
-  icon: React.ReactNode;
+  onNavigate: (page: PageId) => void;
+  glyph: string;
   label: string;
+  alert?: boolean;
 }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
+    <a
+      href={buildPath(page)}
+      onClick={(e) => {
+        e.preventDefault();
+        onNavigate(page);
+      }}
+      className={`inline-flex items-center gap-1.5 px-3 py-1.5 font-display text-xs font-semibold tracking-[0.1em] uppercase transition ${
         active
-          ? "bg-[var(--color-surface-2)] text-[var(--color-primary-bright)] ring-1 ring-[var(--color-border)]"
-          : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"
+          ? "bg-gradient-to-b from-[#2f2517] to-[#1c160e] text-[var(--color-primary-bright)] shadow-[inset_0_1px_0_rgba(243,206,104,0.3)]"
+          : alert
+            ? "text-[var(--color-red)] hover:text-[var(--color-text)]"
+            : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"
       }`}
     >
-      {icon}
+      <span aria-hidden="true">{glyph}</span>
       {label}
-    </button>
+    </a>
   );
 }
 
 function StreamPill({ status }: { status: "connecting" | "connected" | "reconnecting" | "paused" }) {
   const styles = {
-    connected: "border-[var(--color-primary)]/40 bg-[var(--color-primary)]/15 text-[var(--color-primary-bright)]",
-    connecting: "border-[var(--color-cyan)]/30 bg-[var(--color-cyan)]/10 text-[var(--color-cyan)]",
-    reconnecting: "border-[var(--color-amber)]/40 bg-[var(--color-amber)]/15 text-[var(--color-amber)]",
+    connected: "border-[var(--color-primary)]/50 bg-[var(--color-primary)]/12 text-[var(--color-primary-bright)]",
+    connecting: "border-[var(--color-cyan)]/40 bg-[var(--color-cyan)]/10 text-[var(--color-cyan)]",
+    reconnecting: "border-[var(--color-amber)]/50 bg-[var(--color-amber)]/12 text-[var(--color-amber)]",
     paused: "border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)]",
   }[status];
 
   return (
-    <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium capitalize ${styles}`}>
-      <span className={`h-1.5 w-1.5 rounded-full bg-current ${status === "connected" ? "animate-pulse" : ""}`} />
+    <span className={`inline-flex items-center gap-1.5 border px-2.5 py-1 font-display text-xs font-semibold tracking-[0.1em] uppercase ${styles}`}>
+      <span className={`h-1.5 w-1.5 rotate-45 bg-current ${status === "connected" ? "animate-pulse" : ""}`} />
       {status}
     </span>
   );
