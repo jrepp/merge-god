@@ -141,6 +141,15 @@ or terminal multiplexer started elsewhere. Configure credentials where
 merge-god itself is launched.
 
 The target repository's `.env` file is not a general Pi credential loader.
-merge-god currently imports only `ZAI_API_KEY` from that file. Export all other
-provider variables in the parent environment or use Pi's credential files and
-key-command support.
+merge-god imports only `ZAI_API_KEY`, `PI_PROVIDER`, and `PI_MODEL` from that
+file. `PI_PROVIDER` and `PI_MODEL` pin the model the agent runs on — merge-god
+passes them to pi as `--provider`/`--model` CLI flags, so they do not depend
+on ambient shell state. For example:
+
+```ini
+PI_PROVIDER=rhaiis
+PI_MODEL=glm-5-3
+```
+
+Export all other provider variables in the parent environment or use Pi's
+credential files and key-command support.

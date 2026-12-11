@@ -273,16 +273,21 @@ export function piStartupConfiguration(
   const models = configFileSnapshot(path.join(configDir, "models.json"));
   const projectValue = recordValue(projectSettings.value);
   const globalValue = recordValue(globalSettings.value);
-  const provider = [projectValue["defaultProvider"], globalValue["defaultProvider"]]
+  const selection = injection.model_selection ?? null;
+  const settingsProvider = [projectValue["defaultProvider"], globalValue["defaultProvider"]]
     .find((value): value is string => typeof value === "string" && value.trim().length > 0) ?? null;
-  const model = [projectValue["defaultModel"], globalValue["defaultModel"]]
+  const settingsModel = [projectValue["defaultModel"], globalValue["defaultModel"]]
     .find((value): value is string => typeof value === "string" && value.trim().length > 0) ?? null;
+  const provider = selection?.model
+    ? (selection.provider ?? settingsProvider)
+    : settingsProvider;
+  const model = selection?.model ?? settingsModel;
   return {
     action: "configured",
     phase: "orchestrator",
     pi_version: options.piVersion ?? detectPiVersion(env),
     provider,
-    model_config: model ? { id: model, provider, source: "settings" } : null,
+    model_config: model ? { id: model, provider, source: selection?.model ? "pi-model-selection" : "settings" } : null,
     pi_configuration: {
       cli_args: injection.cli_args.map((arg, index) =>
         index === injection.cli_args.length - 1 ? `<instruction:${arg.length} chars>` : arg),
@@ -434,12 +439,33 @@ export function findExtension(): string {
   );
 }
 
+/** Model selection for the pi subprocess, resolved from environment. */
+export interface PiModelSelection {
+  provider: string | null;
+  model: string | null;
+}
+
+/**
+ * Resolve the pi model selection from environment. `PI_PROVIDER` and
+ * `PI_MODEL` are honored when both a provider-qualified selection makes
+ * sense: pi selects the model through CLI flags, so a provider without a
+ * model is ignored (pi requires --model with --provider).
+ */
+export function piModelSelectionFromEnv(env: NodeJS.ProcessEnv): PiModelSelection {
+  const value = (key: string): string | null => {
+    const raw = env[key];
+    return typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : null;
+  };
+  return { provider: value("PI_PROVIDER"), model: value("PI_MODEL") };
+}
+
 export interface PiExtensionInjectionPlan {
   method: "pi-cli-extension";
   extension_path: string;
   expected_tools: string[];
   cli_args: string[];
   environment: Record<string, string>;
+  model_selection: PiModelSelection | null;
 }
 
 export function buildPiExtensionInjection(input: {
@@ -447,7 +473,14 @@ export function buildPiExtensionInjection(input: {
   api_url: string;
   trace_context: AgentTraceContext;
   instruction: string;
+  model_selection?: PiModelSelection | null;
 }): PiExtensionInjectionPlan {
+  const selection = input.model_selection ?? null;
+  const modelArgs: string[] = [];
+  if (selection?.model) {
+    if (selection.provider) modelArgs.push("--provider", selection.provider);
+    modelArgs.push("--model", selection.model);
+  }
   return {
     method: "pi-cli-extension",
     extension_path: input.extension_path,
@@ -459,6 +492,7 @@ export function buildPiExtensionInjection(input: {
       "--no-session",
       "--extension",
       input.extension_path,
+      ...modelArgs,
       input.instruction,
     ],
     environment: {
@@ -466,6 +500,7 @@ export function buildPiExtensionInjection(input: {
       MERGE_GOD_TRACEPARENT: input.trace_context.traceparent,
       MERGE_GOD_TRACE_CONTEXT: JSON.stringify(input.trace_context),
     },
+    model_selection: selection,
   };
 }
 
@@ -1255,7 +1290,7 @@ export interface PiAgentResult {
   tooling?: PiToolingSnapshot;
 }
 
-const PI_DOTENV_KEYS = new Set(["ZAI_API_KEY"]);
+const PI_DOTENV_KEYS = new Set(["ZAI_API_KEY", "PI_PROVIDER", "PI_MODEL"]);
 
 export function linkNodeModulesIntoWorktree(sourceRepoPath: string, worktreePath: string): boolean {
   const sourceNodeModules = path.join(sourceRepoPath, "node_modules");
@@ -1409,13 +1444,14 @@ export async function runPiAgent(
   );
   server.setAgentTraceContext(traceContext, ext);
   await server.start();
+  const dotenvEnv = loadPiDotEnv(repoPath);
   const injection = buildPiExtensionInjection({
     extension_path: ext,
     api_url: server.baseUrl,
     trace_context: traceContext,
     instruction,
+    model_selection: piModelSelectionFromEnv({ ...process.env, ...dotenvEnv }),
   });
-  const dotenvEnv = loadPiDotEnv(repoPath);
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     ...dotenvEnv,
