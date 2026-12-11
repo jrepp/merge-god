@@ -46,9 +46,12 @@ import {
   type OperationTrace,
 } from "./execution_policy";
 import {
+  classifyDownstreamFailureSignals,
+  externalCommandmentsPath,
   formatExternalCommandmentsForPrompt,
   loadOrDeriveExternalCommandments,
   MAX_GUIDANCE_CHARS,
+  reviseExternalCommandments,
 } from "./external_commandments";
 import { validateGitRef } from "./git_ref";
 import { analyzeCiStatus, gatherPrContextFromSource } from "./pr_context_gatherer";
@@ -2197,6 +2200,53 @@ export async function processPr(
         complete: closeout.complete,
         closeout,
       });
+    }
+
+    if (!agentDecision.success) {
+      const extExplicit = process.env["MERGE_GOD_EXTERNAL_COMMANDMENTS"]?.trim();
+      const extDir = process.env["MERGE_GOD_COMMANDMENTS_DIR"]?.trim();
+      if (extExplicit || extDir) {
+        try {
+          const ciRaw = prContextDict["ci_status"];
+          const ciStatus = ciRaw && typeof ciRaw === "object" && !Array.isArray(ciRaw)
+            ? (ciRaw as Record<string, unknown>)
+            : {};
+          const rawFailed: unknown[] = Array.isArray(ciStatus["failed_checks"]) ? ciStatus["failed_checks"] : [];
+          const failedChecks = rawFailed
+            .filter((c): c is Record<string, unknown> => Boolean(c) && typeof c === "object")
+            .map((c) => ({
+              name: typeof c["name"] === "string" ? c["name"] : undefined,
+              conclusion: typeof c["conclusion"] === "string" ? c["conclusion"] : undefined,
+            }));
+          const signals = classifyDownstreamFailureSignals({
+            prNumber,
+            failureReason: agentDecision.failure_reason,
+            failedChecks,
+          });
+          if (signals.length > 0) {
+            const effectiveRepoName = repoName ?? process.env["MERGE_GOD_REPO_NAME"] ?? basename(process.cwd());
+            const targetPath = extExplicit
+              ? resolve(extExplicit)
+              : externalCommandmentsPath(effectiveRepoName, extDir);
+            const revised = reviseExternalCommandments({
+              filePath: targetPath,
+              repoName: effectiveRepoName,
+              repoPath: process.cwd(),
+              failureSignals: signals,
+            });
+            if (revised.changed) {
+              logJson("external_commandments_revised", {
+                pr_number: prNumber,
+                repo: effectiveRepoName,
+                revision: revised.doc.revision,
+                added_rules: revised.added_rules,
+              });
+            }
+          }
+        } catch (revErr) {
+          logJson("external_commandments_revise_error", { pr_number: prNumber, error: errMsg(revErr) });
+        }
+      }
     }
 
     return agentDecision.success;

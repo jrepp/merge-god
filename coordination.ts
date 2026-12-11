@@ -15,8 +15,8 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { existsSync, readFileSync, statSync, symlinkSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -1415,11 +1415,102 @@ export function loadPiDotEnv(repoPath: string): Record<string, string> {
  * `{ returncode, stdout, stderr, result }` where `result` is whatever the agent
  * reported via the `mg_complete` tool (if any).
  */
+export const DEFAULT_MAX_AGENT_MINUTES = 20;
+export const DEFAULT_PI_STALL_SECONDS = 300;
+export const DEFAULT_PI_MAX_RESTARTS = 1;
+
+/**
+ * Build shared Go/Rust/linter cache environment variables for isolated worktree
+ * runs so every detached worktree avoids cold-compiling from scratch.
+ */
+export function buildSharedCacheEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  cacheRoot = baseEnv["MERGE_GOD_CACHE_DIR"]?.trim() || path.join(tmpdir(), "merge-god-build-cache"),
+): Record<string, string> {
+  const entries: ReadonlyArray<readonly [string, string]> = [
+    ["GOCACHE", path.join(cacheRoot, "go-build")],
+    ["GOMODCACHE", path.join(cacheRoot, "go-mod")],
+    ["GOLANGCI_LINT_CACHE", path.join(cacheRoot, "golangci-lint")],
+    ["CARGO_TARGET_DIR", path.join(cacheRoot, "cargo-target")],
+  ];
+  const resolved: Record<string, string> = {};
+  for (const [key, fallbackDir] of entries) {
+    const existing = baseEnv[key]?.trim();
+    if (existing) {
+      resolved[key] = existing;
+      continue;
+    }
+    try {
+      mkdirSync(fallbackDir, { recursive: true });
+      resolved[key] = fallbackDir;
+    } catch {
+      // ignore unwritable cache dir
+    }
+  }
+  return resolved;
+}
+
+/** Resolve effective agent timeout (seconds), tool-call cap, and stall watchdog settings from opts + env. */
+export function resolveAgentBudget(
+  opts: {
+    timeout?: number;
+    maxAgentMinutes?: number;
+    maxToolCalls?: number;
+    stallTimeoutSeconds?: number;
+    maxRestarts?: number;
+  },
+  env: NodeJS.ProcessEnv = process.env,
+): { timeoutSeconds: number; maxToolCalls: number | null; stallTimeoutSeconds: number; maxRestarts: number } {
+  const envMinutesRaw = env["MERGE_GOD_MAX_AGENT_MINUTES"]?.trim();
+  const envMinutes = envMinutesRaw ? Number.parseFloat(envMinutesRaw) : NaN;
+  const timeoutSeconds =
+    typeof opts.timeout === "number" && opts.timeout > 0
+      ? opts.timeout
+      : typeof opts.maxAgentMinutes === "number" && opts.maxAgentMinutes > 0
+        ? Math.round(opts.maxAgentMinutes * 60)
+        : Number.isFinite(envMinutes) && envMinutes > 0
+          ? Math.round(envMinutes * 60)
+          : DEFAULT_MAX_AGENT_MINUTES * 60;
+
+  const envCallsRaw = env["MERGE_GOD_MAX_TOOL_CALLS"]?.trim();
+  const envCalls = envCallsRaw ? Number.parseInt(envCallsRaw, 10) : NaN;
+  const maxToolCalls =
+    typeof opts.maxToolCalls === "number" && opts.maxToolCalls > 0
+      ? Math.floor(opts.maxToolCalls)
+      : Number.isFinite(envCalls) && envCalls > 0
+        ? envCalls
+        : null;
+
+  const envStallRaw = env["MERGE_GOD_PI_STALL_SECONDS"]?.trim();
+  const envStall = envStallRaw ? Number.parseFloat(envStallRaw) : NaN;
+  const stallTimeoutSeconds =
+    typeof opts.stallTimeoutSeconds === "number" && opts.stallTimeoutSeconds > 0
+      ? opts.stallTimeoutSeconds
+      : Number.isFinite(envStall) && envStall > 0
+        ? envStall
+        : DEFAULT_PI_STALL_SECONDS;
+
+  const envRestartsRaw = env["MERGE_GOD_PI_MAX_RESTARTS"]?.trim();
+  const envRestarts = envRestartsRaw ? Number.parseInt(envRestartsRaw, 10) : NaN;
+  const maxRestarts =
+    typeof opts.maxRestarts === "number" && opts.maxRestarts >= 0
+      ? Math.floor(opts.maxRestarts)
+      : Number.isFinite(envRestarts) && envRestarts >= 0
+        ? envRestarts
+        : DEFAULT_PI_MAX_RESTARTS;
+
+  return { timeoutSeconds, maxToolCalls, stallTimeoutSeconds, maxRestarts };
+}
+
 export async function runPiAgent(
   workItem: WorkItem,
   repoPath: string,
   opts: {
     timeout?: number;
+    maxAgentMinutes?: number;
+    maxToolCalls?: number;
+    stallTimeoutSeconds?: number;
+    maxRestarts?: number;
     instruction?: string;
     extensionPath?: string;
     extraEnv?: Record<string, string>;
@@ -1431,8 +1522,9 @@ export async function runPiAgent(
     completionGraceMs?: number;
   } = {},
 ): Promise<PiAgentResult> {
+  const { timeoutSeconds, maxToolCalls, stallTimeoutSeconds, maxRestarts } = resolveAgentBudget(opts, process.env);
+  const timeout = timeoutSeconds;
   const {
-    timeout = 3600,
     instruction = DEFAULT_INSTRUCTION,
     extensionPath,
     extraEnv,
@@ -1522,6 +1614,8 @@ export async function runPiAgent(
     ...process.env,
     ...dotenvEnv,
   };
+  const sharedCaches = buildSharedCacheEnv(env);
+  Object.assign(env, sharedCaches);
   if (extraEnv) Object.assign(env, extraEnv);
   const piVersion = detectPiVersion(env);
   if (piVersion) env["MERGE_GOD_PI_VERSION"] = piVersion;
@@ -1567,77 +1661,135 @@ export async function runPiAgent(
         },
       }));
     }
-    const proc = spawn("pi", injection.cli_args, {
-      cwd: worktree.path,
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
     let stdout = "";
     let stderr = "";
-    let stdoutLineBuffer = "";
-    proc.stdout.setEncoding("utf8");
-    proc.stderr.setEncoding("utf8");
-    proc.stdout.on("data", (chunk: string) => {
-      stdout += chunk;
-      stdoutLineBuffer += chunk;
-      for (;;) {
-        const newline = stdoutLineBuffer.indexOf("\n");
-        if (newline < 0) break;
-        const line = stdoutLineBuffer.slice(0, newline).trim();
-        stdoutLineBuffer = stdoutLineBuffer.slice(newline + 1);
-        if (!line || !progressObserver) continue;
-        try {
-          const progress = piAgentProgressFromRuntimeEvent(JSON.parse(line));
-          if (progress) progressObserver(progress);
-        } catch {
-          // Pi can emit non-JSON diagnostic lines; they are retained in stdout.
-        }
-      }
-    });
-    proc.stderr.on("data", (chunk: string) => {
-      stderr += chunk;
-    });
-
+    let toolCallsStarted = 0;
+    let toolBudgetExceeded = false;
     let timedOut = false;
-    let terminationRequestedAfterCompletion = false;
-    let processClosed = false;
-    let completionTimer: NodeJS.Timeout | null = null;
-    let forceKillTimer: NodeJS.Timeout | null = null;
-    const unsubscribeResult = server.onResult(() => {
-      if (completionTimer !== null || processClosed) return;
-      clearTimeout(timer);
-      completionTimer = setTimeout(() => {
-        if (processClosed) return;
-        terminationRequestedAfterCompletion = true;
+    let restarts = 0;
+    let exit: { code: number; error?: unknown } = { code: -1 };
+    const overallDeadline = Date.now() + timeout * 1000;
+
+    for (;;) {
+      const remainingMs = overallDeadline - Date.now();
+      if (remainingMs <= 0) {
+        timedOut = true;
+        break;
+      }
+
+      const proc = spawn("pi", injection.cli_args, {
+        cwd: worktree.path,
+        env,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdoutLineBuffer = "";
+      let stalled = false;
+      let lastActivityAt = Date.now();
+      let terminationRequestedAfterCompletion = false;
+      let processClosed = false;
+      let completionTimer: NodeJS.Timeout | null = null;
+      let forceKillTimer: NodeJS.Timeout | null = null;
+
+      proc.stdout.setEncoding("utf8");
+      proc.stderr.setEncoding("utf8");
+      proc.stdout.on("data", (chunk: string) => {
+        lastActivityAt = Date.now();
+        stdout += chunk;
+        stdoutLineBuffer += chunk;
+        for (;;) {
+          const newline = stdoutLineBuffer.indexOf("\n");
+          if (newline < 0) break;
+          const line = stdoutLineBuffer.slice(0, newline).trim();
+          stdoutLineBuffer = stdoutLineBuffer.slice(newline + 1);
+          if (!line) continue;
+          try {
+            const progress = piAgentProgressFromRuntimeEvent(JSON.parse(line));
+            if (progress) {
+              if (progressObserver) progressObserver(progress);
+              if (progress.action === "tool_started") {
+                toolCallsStarted += 1;
+                if (maxToolCalls !== null && toolCallsStarted > maxToolCalls && !toolBudgetExceeded && !processClosed) {
+                  toolBudgetExceeded = true;
+                  proc.kill("SIGTERM");
+                  forceKillTimer = setTimeout(() => proc.kill("SIGKILL"), 2000);
+                }
+              }
+            }
+          } catch {
+            // Pi can emit non-JSON diagnostic lines; they are retained in stdout.
+          }
+        }
+      });
+      proc.stderr.on("data", (chunk: string) => {
+        lastActivityAt = Date.now();
+        stderr += chunk;
+      });
+
+      const unsubscribeResult = server.onResult(() => {
+        lastActivityAt = Date.now();
+        if (completionTimer !== null || processClosed) return;
+        clearTimeout(timer);
+        completionTimer = setTimeout(() => {
+          if (processClosed) return;
+          terminationRequestedAfterCompletion = true;
+          proc.kill("SIGTERM");
+          forceKillTimer = setTimeout(() => proc.kill("SIGKILL"), 2000);
+        }, Math.max(0, completionGraceMs));
+      });
+      const timer = setTimeout(() => {
+        timedOut = true;
         proc.kill("SIGTERM");
         forceKillTimer = setTimeout(() => proc.kill("SIGKILL"), 2000);
-      }, Math.max(0, completionGraceMs));
-    });
-    const timer = setTimeout(() => {
-      timedOut = true;
-      proc.kill("SIGTERM");
-      forceKillTimer = setTimeout(() => proc.kill("SIGKILL"), 2000);
-    }, timeout * 1000);
+      }, remainingMs);
 
-    const exit = await new Promise<{ code: number; error?: unknown }>((resolve) => {
-      let settled = false;
-      const settle = (result: { code: number; error?: unknown }) => {
-        if (settled) return;
-        settled = true;
-        processClosed = true;
-        clearTimeout(timer);
-        if (completionTimer) clearTimeout(completionTimer);
-        if (forceKillTimer) clearTimeout(forceKillTimer);
-        unsubscribeResult();
-        resolve(result);
-      };
-      proc.on("error", (error) => settle({ code: -1, error }));
-      proc.on("close", (code) => settle({
-        code: terminationRequestedAfterCompletion ? 0 : (code ?? -1),
-      }));
-    });
+      const watchdogIntervalMs = Math.min(5000, Math.max(250, Math.floor((stallTimeoutSeconds * 1000) / 4)));
+      const watchdog = setInterval(() => {
+        if (processClosed || timedOut || toolBudgetExceeded || stalled) return;
+        if (Date.now() - lastActivityAt >= stallTimeoutSeconds * 1000) {
+          stalled = true;
+          proc.kill("SIGTERM");
+          forceKillTimer = setTimeout(() => proc.kill("SIGKILL"), 2000);
+        }
+      }, watchdogIntervalMs);
+
+      exit = await new Promise<{ code: number; error?: unknown }>((resolve) => {
+        let settled = false;
+        const settle = (result: { code: number; error?: unknown }) => {
+          if (settled) return;
+          settled = true;
+          processClosed = true;
+          clearTimeout(timer);
+          clearInterval(watchdog);
+          if (completionTimer) clearTimeout(completionTimer);
+          if (forceKillTimer) clearTimeout(forceKillTimer);
+          unsubscribeResult();
+          resolve(result);
+        };
+        proc.on("error", (error) => settle({ code: -1, error }));
+        proc.on("close", (code) => settle({
+          code: terminationRequestedAfterCompletion ? 0 : (code ?? -1),
+        }));
+      });
+
+      if (stalled) {
+        const canRestart = restarts < maxRestarts && !timedOut && !toolBudgetExceeded && server.getResult() === null;
+        const stallMsg = canRestart
+          ? `pi watchdog: process appeared hung (no activity for ${stallTimeoutSeconds}s); restarting (${restarts + 1}/${maxRestarts})\n`
+          : `pi watchdog: process appeared hung (no activity for ${stallTimeoutSeconds}s); max restarts reached\n`;
+        stderr += stderr.endsWith("\n") || stderr.length === 0 ? stallMsg : `\n${stallMsg}`;
+        if (canRestart) {
+          restarts += 1;
+          continue;
+        }
+      }
+      break;
+    }
     if (timedOut) {
       stderr += stderr.endsWith("\n") || stderr.length === 0 ? "pi process timed out\n" : "\npi process timed out\n";
+    }
+    if (toolBudgetExceeded && maxToolCalls !== null) {
+      const msg = `pi tool-call budget exceeded (${toolCallsStarted}/${maxToolCalls})\n`;
+      stderr += stderr.endsWith("\n") || stderr.length === 0 ? msg : `\n${msg}`;
     }
     if (exit.error) {
       stderr += stderr.endsWith("\n") || stderr.length === 0 ? String(exit.error) : `\n${String(exit.error)}`;

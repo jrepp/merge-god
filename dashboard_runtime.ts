@@ -276,6 +276,10 @@ export class RepoMonitor {
   readonly guidance: string | null;
   readonly externalCommandments: string | null;
   readonly commandmentsDir: string | null;
+  readonly maxAgentMinutes: number | null;
+  readonly maxToolCalls: number | null;
+  readonly piStallSeconds: number | null;
+  readonly piMaxRestarts: number | null;
   private readonly onChange: ((event: RepoMonitorChangeEvent) => void) | null;
 
   process: ChildProcess | null = null;
@@ -341,6 +345,22 @@ export class RepoMonitor {
     this.externalCommandments = extCmdRaw.length > 0 ? extCmdRaw : null;
     const cmdDirRaw = toStr(opts.repoConfig["commandments_dir"]).trim();
     this.commandmentsDir = cmdDirRaw.length > 0 ? cmdDirRaw : null;
+    this.maxAgentMinutes =
+      typeof opts.repoConfig["max_agent_minutes"] === "number" && opts.repoConfig["max_agent_minutes"] > 0
+        ? opts.repoConfig["max_agent_minutes"]
+        : null;
+    this.maxToolCalls =
+      typeof opts.repoConfig["max_tool_calls"] === "number" && opts.repoConfig["max_tool_calls"] > 0
+        ? Math.floor(opts.repoConfig["max_tool_calls"])
+        : null;
+    this.piStallSeconds =
+      typeof opts.repoConfig["pi_stall_seconds"] === "number" && opts.repoConfig["pi_stall_seconds"] > 0
+        ? opts.repoConfig["pi_stall_seconds"]
+        : null;
+    this.piMaxRestarts =
+      typeof opts.repoConfig["pi_max_restarts"] === "number" && opts.repoConfig["pi_max_restarts"] >= 0
+        ? Math.floor(opts.repoConfig["pi_max_restarts"])
+        : null;
 
     if (this.db) {
       this.recoverStateFromDb();
@@ -622,6 +642,18 @@ export class RepoMonitor {
     }
     if (this.approvalPolicy) {
       env["MERGE_GOD_APPROVAL_POLICY"] = this.approvalPolicy;
+    }
+    if (this.maxAgentMinutes !== null) {
+      env["MERGE_GOD_MAX_AGENT_MINUTES"] = String(this.maxAgentMinutes);
+    }
+    if (this.maxToolCalls !== null) {
+      env["MERGE_GOD_MAX_TOOL_CALLS"] = String(this.maxToolCalls);
+    }
+    if (this.piStallSeconds !== null) {
+      env["MERGE_GOD_PI_STALL_SECONDS"] = String(this.piStallSeconds);
+    }
+    if (this.piMaxRestarts !== null) {
+      env["MERGE_GOD_PI_MAX_RESTARTS"] = String(this.piMaxRestarts);
     }
     return env;
   }
@@ -1400,6 +1432,18 @@ export class DashboardController {
       }
       if (repoConfig["approval_policy"] === undefined && typeof cfg["approval_policy"] === "string") {
         repoConfig["approval_policy"] = cfg["approval_policy"];
+      }
+      if (repoConfig["max_agent_minutes"] === undefined && typeof cfg["max_agent_minutes"] === "number") {
+        repoConfig["max_agent_minutes"] = cfg["max_agent_minutes"];
+      }
+      if (repoConfig["max_tool_calls"] === undefined && typeof cfg["max_tool_calls"] === "number") {
+        repoConfig["max_tool_calls"] = cfg["max_tool_calls"];
+      }
+      if (repoConfig["pi_stall_seconds"] === undefined && typeof cfg["pi_stall_seconds"] === "number") {
+        repoConfig["pi_stall_seconds"] = cfg["pi_stall_seconds"];
+      }
+      if (repoConfig["pi_max_restarts"] === undefined && typeof cfg["pi_max_restarts"] === "number") {
+        repoConfig["pi_max_restarts"] = cfg["pi_max_restarts"];
       }
 
       const monitor = new RepoMonitor({
