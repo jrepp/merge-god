@@ -14,7 +14,7 @@ describe("PR state model", () => {
   test("defines stable label metadata for processing states", () => {
     assert.deepEqual(prStateLabel("processing"), {
       name: "merge:processing",
-      color: "1D76DB",
+      color: "026AA2",
       description: "merge-god is actively processing this PR",
     });
     assert.deepEqual(prStateLabelNames(), [
