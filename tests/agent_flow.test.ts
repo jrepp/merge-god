@@ -1030,6 +1030,38 @@ describe("agent flow: runPiAgent result contract", () => {
       "--print", "--mode", "json", "--no-session", "--extension", "/tmp/merge-god-extension.ts",
     ]);
     assert.equal(injection.environment["MERGE_GOD_API"], "http://127.0.0.1:1234");
+    assert.equal(injection.model_selection, null);
+  });
+
+  test("buildPiExtensionInjection passes model selection as CLI flags", () => {
+    const base = {
+      extension_path: "/tmp/merge-god-extension.ts",
+      api_url: "http://127.0.0.1:1234",
+      instruction: DEFAULT_INSTRUCTION,
+      trace_context: {
+        trace_id: "1".repeat(32),
+        parent_span_id: "2".repeat(16),
+        traceparent: `00-${"1".repeat(32)}-${"2".repeat(16)}-01`,
+      },
+    };
+    const withModel = buildPiExtensionInjection({
+      ...base,
+      model_selection: { provider: "rhaiis", model: "glm-5-3" },
+    });
+    const instructionIndex = withModel.cli_args.indexOf(DEFAULT_INSTRUCTION);
+    assert.ok(instructionIndex > 0, "instruction stays the final argument");
+    assert.deepEqual(withModel.cli_args.slice(instructionIndex - 4, instructionIndex), [
+      "--provider", "rhaiis", "--model", "glm-5-3",
+    ]);
+    assert.deepEqual(withModel.model_selection, { provider: "rhaiis", model: "glm-5-3" });
+
+    // A provider without a model is dropped: pi requires --model with --provider.
+    const providerOnly = buildPiExtensionInjection({
+      ...base,
+      model_selection: { provider: "rhaiis", model: null },
+    });
+    assert.ok(!providerOnly.cli_args.includes("--provider"));
+    assert.ok(!providerOnly.cli_args.includes("--model"));
   });
 
   test("PiAgentResult carries the four fields (returncode/stdout/stderr/result)", () => {
@@ -1719,7 +1751,7 @@ describe("agent flow: runPiAgent result contract", () => {
     );
   });
 
-  test("loadPiDotEnv only loads pi runtime secrets", () => {
+  test("loadPiDotEnv only loads pi runtime configuration and secrets", () => {
     const tempDir = mkdtempSync(path.join(tmpdir(), "mg-pi-env-"));
     try {
       writeFileSync(
@@ -1727,6 +1759,8 @@ describe("agent flow: runPiAgent result contract", () => {
         [
           "# local developer secrets",
           "ZAI_API_KEY='fake-zai-key'",
+          "PI_PROVIDER=rhaiis",
+          "PI_MODEL=glm-5-3",
           "ANTHROPIC_API_KEY=ignored",
           "export ALSO_IGNORED=value",
         ].join("\n"),
@@ -1734,6 +1768,8 @@ describe("agent flow: runPiAgent result contract", () => {
 
       assert.deepEqual(loadPiDotEnv(tempDir), {
         ZAI_API_KEY: "fake-zai-key",
+        PI_PROVIDER: "rhaiis",
+        PI_MODEL: "glm-5-3",
       });
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
@@ -1795,6 +1831,44 @@ describe("agent flow: runPiAgent result contract", () => {
       assert.match(serialized, /https:\/\/example\.test\/v1/);
       assert.match(serialized, /https:\/\/backup\.example\.test\/v1/);
       assert.doesNotMatch(serialized, /global-secret|model-secret|environment-secret|array-secret|backup-token|password|token=secret|private prompt/);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("pi startup configuration prefers an explicit model selection over settings", () => {
+    const tempDir = mkdtempSync(path.join(tmpdir(), "mg-pi-model-sel-"));
+    const repoDir = path.join(tempDir, "repo");
+    try {
+      mkdirSync(path.join(repoDir, ".pi"), { recursive: true });
+      writeFileSync(path.join(repoDir, ".pi", "settings.json"), JSON.stringify({
+        defaultProvider: "settings-provider",
+        defaultModel: "settings-model",
+      }));
+      const injection = buildPiExtensionInjection({
+        extension_path: "/tmp/merge-god-extension.ts",
+        api_url: "http://127.0.0.1:1234",
+        trace_context: {
+          trace_id: "trace",
+          parent_span_id: "span",
+          traceparent: "00-00000000000000000000000000000000-0000000000000000-00",
+        },
+        instruction: "perform work",
+        model_selection: { provider: "rhaiis", model: "glm-5-3" },
+      });
+
+      const startup = piStartupConfiguration(repoDir, injection, {});
+
+      assert.equal(startup.provider, "rhaiis");
+      assert.deepEqual(startup.model_config, {
+        id: "glm-5-3",
+        provider: "rhaiis",
+        source: "pi-model-selection",
+      });
+      const serialized = JSON.stringify(startup.pi_configuration.cli_args);
+      assert.match(serialized, /--provider/);
+      assert.match(serialized, /rhaiis/);
+      assert.match(serialized, /glm-5-3/);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
