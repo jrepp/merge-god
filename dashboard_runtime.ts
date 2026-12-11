@@ -800,12 +800,47 @@ export class RepoMonitor {
     } else if (eventType === "metric") {
       this.handleMetricEvent(data);
     } else if (eventType === "agent_progress") {
+      const action = toStr(data["action"]);
+      const tool = toStr(data["tool"]);
+      const prRaw = data["pr_number"];
+      const prPrefix = typeof prRaw === "number" || typeof prRaw === "string" ? `PR #${prRaw}: ` : "";
       const current = toNum(data["current"]);
       const total = toNum(data["total"]);
       const percentage = toNum(data["percentage"]);
-      this.current_action = total > 0
-        ? `Progress: ${current}/${total} (${Math.round(percentage)}%)`
-        : "Agent working...";
+      if (action === "tool_started" && tool) {
+        this.current_action = `${prPrefix}running ${tool}...`;
+        this.agentObservations.append({
+          timestamp: nowIso(),
+          level: "info",
+          category: "tool_started",
+          summary: `${prPrefix}running ${tool}`,
+          detail: tool,
+          needs: [],
+          signal_refs: [],
+          grounding_refs: [],
+          confidence: null,
+          suggested_next: "",
+        });
+      } else if (action === "tool_completed" && tool) {
+        const ok = data["success"] !== false;
+        this.current_action = `${prPrefix}${tool} ${ok ? "completed" : "failed"}`;
+        this.agentObservations.append({
+          timestamp: nowIso(),
+          level: ok ? "info" : "warning",
+          category: "tool_completed",
+          summary: `${prPrefix}${tool} ${ok ? "completed" : "failed"}`,
+          detail: tool,
+          needs: [],
+          signal_refs: [],
+          grounding_refs: [],
+          confidence: null,
+          suggested_next: "",
+        });
+      } else if (total > 0) {
+        this.current_action = `Progress: ${current}/${total} (${Math.round(percentage)}%)`;
+      } else {
+        this.current_action = `${prPrefix}Agent working...`;
+      }
     } else if (eventType === "agent_error") {
       this.handleAgentError(data);
     } else if (eventType === "agent_retry") {

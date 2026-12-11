@@ -231,5 +231,13 @@ describe("PR triage, merge guidance audit, and repo skill discovery", () => {
       data: { current: 0, total: 0, percentage: 0 },
     });
     assert.equal(monitor.current_action, "Agent working...");
+
+    // Tool-level pi progress updates current_action and agentObservations
+    monitor.processEvent({
+      event: "agent_progress",
+      data: { pr_number: 954, action: "tool_started", tool: "bash" },
+    });
+    assert.equal(monitor.current_action, "PR #954: running bash...");
+    assert.equal(monitor.agentObservations.toArray().length, 1);
   });
 });
