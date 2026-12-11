@@ -23,6 +23,7 @@ import YAML from "yaml";
 import { dryRunFromEnv, enableDryRun, ExecutionPolicy } from "./execution_policy";
 import { parseOperatorConfig } from "./schemas/config";
 import { diagnoseFleet } from "./diagnose";
+import { auditFleetGuidance } from "./guidance_audit";
 
 const REPO_ROOT = dirname(fileURLToPath(import.meta.url));
 const TSX_LOADER = createRequire(import.meta.url).resolve("tsx");
@@ -308,6 +309,59 @@ function cmdDiagnose(g: GlobalArgs): number {
     }
     return 2;
   }
+}
+
+function cmdGuidance(g: GlobalArgs): number {
+  const parsed = parseArgs({
+    args: g.rest,
+    options: {
+      json: { type: "boolean", default: false },
+      bundle: { type: "boolean", default: false },
+      repo: { type: "string" },
+    },
+    allowPositionals: true,
+  });
+  const configPath = resolvePath(g.config, "config.yaml");
+  const repoFilter = parsed.values.repo ?? parsed.positionals[0];
+  const jsonMode = Boolean(parsed.values.json || parsed.values.bundle);
+
+  if (!existsSync(configPath)) {
+    if (jsonMode) console.log(JSON.stringify({ ok: false, error: `Config not found: ${configPath}` }, null, 2));
+    else logText(`Config not found: ${configPath}`, "error");
+    return 2;
+  }
+
+  const report = auditFleetGuidance({
+    configPath,
+    repoFilter,
+    bundle: Boolean(parsed.values.bundle),
+  });
+
+  if (jsonMode) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    logText(
+      `Merge Guidance Audit: ${report.summary.compliant}/${report.summary.enabled} compliant, ` +
+        `${report.summary.with_canonical_commandments} canonical commandments.yaml, ` +
+        `${report.summary.with_agents_md} AGENTS.md, ${report.summary.with_skills} with skills`,
+      report.summary.drifted === 0 ? "success" : "warning",
+    );
+    for (const r of report.repos) {
+      const level: LogLevel = r.compliant ? "success" : "warning";
+      const rules = r.rules_file ?? "none";
+      const skills = r.discovered_skills.length > 0 ? ` skills=${r.discovered_skills.length}` : "";
+      const drift = r.drift.length > 0 ? ` drift=[${r.drift.join(", ")}]` : "";
+      logText(`  ${r.name}: rules=${rules}${skills}${drift}`, level);
+    }
+  }
+  return report.summary.drifted === 0 ? 0 : 1;
+}
+
+function cmdTriage(g: GlobalArgs): number {
+  const configPath = resolvePath(g.config, "config.yaml");
+  const args = ["--config", configPath, ...g.rest];
+  if (g.dryRun && !args.includes("--dry-run")) args.push("--dry-run");
+  return runChild("triage_cli.ts", args);
 }
 
 function cmdScan(g: GlobalArgs): number {
@@ -649,6 +703,8 @@ const COMMANDS: ReadonlyArray<readonly [string, string, CommandHandler]> = [
   ["init", "Create config.yaml for the current checkout", cmdInit],
   ["doctor", "Check prerequisites and configured repository paths", cmdDoctor],
   ["diagnose", "Diagnose fleet health and classify failing repositories", cmdDiagnose],
+  ["guidance", "Audit merge guidance consistency across repositories", cmdGuidance],
+  ["triage", "Inspect PR queue health and transition eligible PRs to for-review", cmdTriage],
   ["status", "Show system status and statistics", cmdStatus],
   ["history", "Show trajectory timing and cost history", cmdHistory],
   ["repo", "Process the current repository queue", cmdCurrentRepo],

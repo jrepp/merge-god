@@ -15,7 +15,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { existsSync, readFileSync, symlinkSync } from "node:fs";
+import { existsSync, readFileSync, statSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -459,6 +459,22 @@ export function piModelSelectionFromEnv(env: NodeJS.ProcessEnv): PiModelSelectio
   return { provider: value("PI_PROVIDER"), model: value("PI_MODEL") };
 }
 
+/** Discover non-default repo-local skill directories (e.g. `skills-src`) to pass via `--skill`. */
+export function discoverAdditionalSkillDirs(repoPath: string): string[] {
+  const dirs: string[] = [];
+  for (const rel of ["skills-src"]) {
+    const candidate = path.join(repoPath, rel);
+    try {
+      if (existsSync(candidate) && statSync(candidate).isDirectory()) {
+        dirs.push(candidate);
+      }
+    } catch {
+      // ignore unreadable path
+    }
+  }
+  return dirs;
+}
+
 export interface PiExtensionInjectionPlan {
   method: "pi-cli-extension";
   extension_path: string;
@@ -466,6 +482,7 @@ export interface PiExtensionInjectionPlan {
   cli_args: string[];
   environment: Record<string, string>;
   model_selection: PiModelSelection | null;
+  skill_dirs: string[];
 }
 
 export function buildPiExtensionInjection(input: {
@@ -474,12 +491,18 @@ export function buildPiExtensionInjection(input: {
   trace_context: AgentTraceContext;
   instruction: string;
   model_selection?: PiModelSelection | null;
+  skill_dirs?: string[];
 }): PiExtensionInjectionPlan {
   const selection = input.model_selection ?? null;
+  const skillDirs = (input.skill_dirs ?? []).filter((d) => typeof d === "string" && d.trim().length > 0);
   const modelArgs: string[] = [];
   if (selection?.model) {
     if (selection.provider) modelArgs.push("--provider", selection.provider);
     modelArgs.push("--model", selection.model);
+  }
+  const skillArgs: string[] = [];
+  for (const dir of skillDirs) {
+    skillArgs.push("--skill", dir);
   }
   return {
     method: "pi-cli-extension",
@@ -492,6 +515,7 @@ export function buildPiExtensionInjection(input: {
       "--no-session",
       "--extension",
       input.extension_path,
+      ...skillArgs,
       ...modelArgs,
       input.instruction,
     ],
@@ -501,6 +525,7 @@ export function buildPiExtensionInjection(input: {
       MERGE_GOD_TRACE_CONTEXT: JSON.stringify(input.trace_context),
     },
     model_selection: selection,
+    skill_dirs: skillDirs,
   };
 }
 
@@ -1451,6 +1476,7 @@ export async function runPiAgent(
     trace_context: traceContext,
     instruction,
     model_selection: piModelSelectionFromEnv({ ...process.env, ...dotenvEnv }),
+    skill_dirs: discoverAdditionalSkillDirs(worktree.path),
   });
   const env: NodeJS.ProcessEnv = {
     ...process.env,
