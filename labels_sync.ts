@@ -6,11 +6,11 @@
  * accessible, WCAG AA-verified functional color palette.
  */
 
-import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
+import { ExecutionPolicy } from "./execution_policy";
 import { parseOperatorConfig } from "./schemas/config";
 
 export interface CanonicalLabelDef {
@@ -80,8 +80,9 @@ export function syncLabelsToRepo(opts: {
     };
   }
 
+  const policy = new ExecutionPolicy();
   for (const label of opts.labels) {
-    const res = spawnSync(
+    const res = policy.runCommandSync(
       "gh",
       [
         "label",
@@ -93,7 +94,7 @@ export function syncLabelsToRepo(opts: {
         label.description.slice(0, 100),
         "--force",
       ],
-      { cwd: opts.repoPath, encoding: "utf8", timeout: 30_000 },
+      { cwd: opts.repoPath, timeoutMs: 30_000 },
     );
     if (res.status === 0) {
       synced += 1;
