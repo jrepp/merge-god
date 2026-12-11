@@ -158,6 +158,7 @@ describe("worktree finalization and cleanup hooks", () => {
       const otherClone = mkdtempSync(path.join(tmpdir(), "mg-diverge-"));
       try {
         git(["clone", env.bareDir, otherClone], tmpdir());
+        git(["checkout", "main"], otherClone);
         git(["config", "user.email", "test@example.com"], otherClone);
         git(["config", "user.name", "Test Bot"], otherClone);
         writeFileSync(path.join(otherClone, "remote.txt"), "from remote\n");
