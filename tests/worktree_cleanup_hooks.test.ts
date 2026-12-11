@@ -6,6 +6,7 @@ import path from "node:path";
 import { describe, test } from "node:test";
 
 import { GitOps, type GitOpsEvent } from "../git_ops";
+import { syncRepo } from "../pr-loop";
 
 function git(args: string[], cwd: string): string {
   const res = spawnSync("git", args, { cwd, encoding: "utf8" });
@@ -145,6 +146,42 @@ describe("worktree finalization and cleanup hooks", () => {
       const remaining = git(["worktree", "list", "--porcelain"], env.repoDir);
       assert.equal(remaining.includes("merge-god-pi-"), false);
     } finally {
+      env.cleanup();
+    }
+  });
+
+  test("syncRepo falls back to fetch_only when local main has diverged from origin/main", () => {
+    const env = createRepoWithBareOrigin();
+    const prevCwd = process.cwd();
+    try {
+      // Advance origin/main via a second clone so local main diverges
+      const otherClone = mkdtempSync(path.join(tmpdir(), "mg-diverge-"));
+      try {
+        git(["clone", env.bareDir, otherClone], tmpdir());
+        git(["config", "user.email", "test@example.com"], otherClone);
+        git(["config", "user.name", "Test Bot"], otherClone);
+        writeFileSync(path.join(otherClone, "remote.txt"), "from remote\n");
+        git(["add", "remote.txt"], otherClone);
+        git(["commit", "-m", "remote commit"], otherClone);
+        git(["push", "origin", "main"], otherClone);
+      } finally {
+        rmSync(otherClone, { recursive: true, force: true });
+      }
+
+      // Add an unpushed local commit on main in env.repoDir -> diverged
+      writeFileSync(path.join(env.repoDir, "local.txt"), "from local\n");
+      git(["add", "local.txt"], env.repoDir);
+      git(["commit", "-m", "local diverged commit"], env.repoDir);
+      const localHeadBefore = git(["rev-parse", "HEAD"], env.repoDir);
+
+      process.chdir(env.repoDir);
+      const ok = syncRepo("main");
+      assert.equal(ok, true);
+      // Local diverged commit preserved untouched while origin/main was fetched
+      assert.equal(git(["rev-parse", "HEAD"], env.repoDir), localHeadBefore);
+      assert.notEqual(git(["rev-parse", "origin/main"], env.repoDir), localHeadBefore);
+    } finally {
+      process.chdir(prevCwd);
       env.cleanup();
     }
   });
