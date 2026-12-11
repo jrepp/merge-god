@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { DashboardSnapshot } from "../types";
 import type { PageId } from "../hooks/useRoute";
 import { OrnateFrame, SanctumAstrolabe } from "./SacredSigil";
@@ -5,13 +6,36 @@ import { OrnateFrame, SanctumAstrolabe } from "./SacredSigil";
 interface SanctumOverviewPageProps {
   snapshot: DashboardSnapshot;
   onNavigate: (page: PageId, repoName?: string | null) => void;
+  onRestartRepo?: (repoName: string) => Promise<void>;
 }
 
-export function SanctumOverviewPage({ snapshot, onNavigate }: SanctumOverviewPageProps) {
-  const { fleet, priority_work, pending_confirmations } = snapshot;
+function formatAge(startedAt: string | null | undefined): string {
+  if (!startedAt) return "just started";
+  const ms = Date.now() - Date.parse(startedAt);
+  if (!Number.isFinite(ms) || ms < 0) return "just started";
+  const sec = Math.floor(ms / 1000);
+  if (sec < 60) return `${sec}s`;
+  const min = Math.floor(sec / 60);
+  return `${min}m ${sec % 60}s`;
+}
+
+export function SanctumOverviewPage({ snapshot, onNavigate, onRestartRepo }: SanctumOverviewPageProps) {
+  const { fleet, priority_work, pending_confirmations, repos } = snapshot;
+  const [restartingRepo, setRestartingRepo] = useState<string | null>(null);
   const ritualActive = fleet.active_repos > 0 || fleet.active_agents > 0 || fleet.active_workflows > 0;
   const hasRisk = fleet.problems > 0 || fleet.failing_ci > 0 || fleet.workflow_failed > 0;
   const queuedTotal = fleet.review_queue + fleet.landing_queue;
+  const activeRuns = repos.filter((r) => r.processing_pr !== null || r.agent_running);
+
+  const handleRestart = async (repoName: string) => {
+    if (!onRestartRepo) return;
+    setRestartingRepo(repoName);
+    try {
+      await onRestartRepo(repoName);
+    } finally {
+      setRestartingRepo(null);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -66,13 +90,80 @@ export function SanctumOverviewPage({ snapshot, onNavigate }: SanctumOverviewPag
               <AltarRow label="Succeeded / Failed" value={`${fleet.successes} / ${fleet.failures}`} />
               <AltarRow
                 label="Success Rate"
-                value={fleet.success_rate !== null ? `${fleet.success_rate}%` : "—"}
-                accent={fleet.success_rate !== null && fleet.success_rate >= 80 ? "gold" : "muted"}
+                value={
+                  fleet.success_rate !== null
+                    ? `${fleet.success_rate}%`
+                    : activeRuns.length > 0
+                      ? `In progress (${activeRuns.length})`
+                      : "No runs yet"
+                }
+                accent={
+                  fleet.success_rate !== null && fleet.success_rate >= 80
+                    ? "gold"
+                    : activeRuns.length > 0
+                      ? "cyan"
+                      : "muted"
+                }
               />
             </PillarSection>
           </div>
         </div>
       </OrnateFrame>
+
+      {/* Active In-Flight Runs — check in or re-fire directly from Overview */}
+      {activeRuns.length > 0 && (
+        <OrnateFrame
+          title={`Active Acolytes (${activeRuns.length} in flight)`}
+          subtitle="Live PR processing runs — inspect tool progress or re-fire a stalled run"
+        >
+          <div className="divide-y divide-[var(--color-border)]/50">
+            {activeRuns.map((repo) => (
+              <div
+                key={repo.name}
+                className="flex flex-wrap items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-xs font-semibold text-[var(--color-primary-bright)]">
+                      {repo.name}
+                    </span>
+                    {repo.processing_pr && (
+                      <span className="rounded border border-[var(--color-primary)]/40 bg-[var(--color-primary)]/10 px-1.5 py-0.5 font-mono text-[11px] text-[var(--color-primary-bright)]">
+                        PR #{repo.processing_pr.number} · {repo.processing_pr.mode}
+                      </span>
+                    )}
+                    <span className="font-mono text-[11px] text-[var(--color-text-muted)]">
+                      elapsed {formatAge(repo.processing_pr?.started_at ?? repo.current_agent_invocation?.timestamp)}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 truncate font-mono text-xs text-[var(--color-text-muted)]">
+                    {repo.current_action ?? repo.processing_pr?.title ?? "Running..."}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate("acolytes", repo.name)}
+                    className="sanctum-btn px-2.5 py-1 text-xs"
+                  >
+                    Inspect
+                  </button>
+                  {onRestartRepo && (
+                    <button
+                      type="button"
+                      disabled={restartingRepo === repo.name}
+                      onClick={() => void handleRestart(repo.name)}
+                      className="sanctum-btn sanctum-btn-gold px-2.5 py-1 text-xs"
+                    >
+                      {restartingRepo === repo.name ? "Re-firing..." : "Re-fire"}
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </OrnateFrame>
+      )}
 
       {/* User Journey Stage Cards — jump straight to where things are at */}
       <OrnateFrame

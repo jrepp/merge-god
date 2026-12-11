@@ -1575,6 +1575,54 @@ export class DashboardController {
     return true;
   }
 
+  /** Stop any current run for a repository and immediately re-fire a fresh cycle. */
+  restartRepo(name: string): boolean {
+    const monitor = this.getMonitor(name);
+    if (!monitor || !monitor.enabled) return false;
+    monitor.stop();
+    monitor.processingPR = null;
+    monitor.agentRunning = false;
+    monitor.pending_confirmation = null;
+    monitor.current_action = "Re-firing run...";
+    monitor.logs.append("Operator requested run re-fire");
+    const ok = monitor.start();
+    this.scheduleNotify(`${name}:restart`, true);
+    return ok;
+  }
+
+  /** Concise check-in list of all active / in-flight PR and agent runs. */
+  getActiveRuns(): Array<{
+    repo_name: string;
+    status: string;
+    pr_number: number | string | null;
+    pr_title: string | null;
+    mode: string | null;
+    agent_running: boolean;
+    started_at: string | null;
+    elapsed_seconds: number | null;
+    current_action: string | null;
+  }> {
+    const now = Date.now();
+    const runs = [];
+    for (const monitor of this.monitors) {
+      if (!monitor.processingPR && !monitor.agentRunning) continue;
+      const startedAt = monitor.processingPR?.started_at ?? monitor.currentAgentInvocation?.timestamp.toISOString() ?? null;
+      const startedMs = startedAt ? Date.parse(startedAt) : NaN;
+      runs.push({
+        repo_name: monitor.name,
+        status: monitor.status,
+        pr_number: monitor.processingPR?.number ?? monitor.currentAgentInvocation?.pr_number ?? null,
+        pr_title: monitor.processingPR?.title ?? null,
+        mode: monitor.processingPR?.mode ?? monitor.currentAgentInvocation?.mode ?? null,
+        agent_running: monitor.agentRunning,
+        started_at: startedAt,
+        elapsed_seconds: Number.isFinite(startedMs) ? Math.max(0, Math.round((now - startedMs) / 1000)) : null,
+        current_action: monitor.current_action,
+      });
+    }
+    return runs;
+  }
+
   validateRepo(monitor: RepoMonitor): RepoValidationResult {
     const result: RepoValidationResult = {
       name: monitor.name,

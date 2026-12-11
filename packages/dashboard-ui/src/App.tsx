@@ -23,6 +23,7 @@ export function App() {
     confirmRepo,
     startRepo,
     stopRepo,
+    restartRepo,
   } = useDashboardStream();
 
   const { route, navigate } = useDashboardRoute();
@@ -140,7 +141,11 @@ export function App() {
             )}
 
             {route.page === "sanctum" && (
-              <SanctumOverviewPage snapshot={snapshot} onNavigate={navigate} />
+              <SanctumOverviewPage
+                snapshot={snapshot}
+                onNavigate={navigate}
+                onRestartRepo={restartRepo}
+              />
             )}
 
             {route.page === "sectors" && (
