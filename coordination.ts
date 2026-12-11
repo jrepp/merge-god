@@ -168,10 +168,25 @@ export interface PiAgentTurnMeasurement {
 }
 
 export interface PiAgentProgress {
-  action: "agent_started" | "tool_started" | "tool_completed" | "watchdog_restart";
+  action:
+    | "agent_started"
+    | "agent_completed"
+    | "turn_started"
+    | "turn_completed"
+    | "assistant_turn"
+    | "tool_started"
+    | "tool_completed"
+    | "watchdog_restart";
   tool?: string;
   detail?: string;
   success?: boolean;
+  turn_index?: number;
+  model?: string;
+  provider?: string;
+  input_tokens?: number;
+  output_tokens?: number;
+  total_tokens?: number;
+  cost_usd?: number;
 }
 
 export interface PiStartupEvent {
@@ -373,6 +388,45 @@ export function piAgentProgressFromRuntimeEvent(value: unknown): PiAgentProgress
   if (typeof value !== "object" || value === null) return null;
   const event = value as Record<string, unknown>;
   if (event["type"] === "agent_start") return { action: "agent_started" };
+  if (event["type"] === "agent_end") return { action: "agent_completed" };
+  if (event["type"] === "turn_start") {
+    const turnIndex = typeof event["turnIndex"] === "number" ? event["turnIndex"] : undefined;
+    return { action: "turn_started", ...(turnIndex !== undefined ? { turn_index: turnIndex } : {}) };
+  }
+  if (event["type"] === "turn_end") {
+    const turnIndex = typeof event["turnIndex"] === "number" ? event["turnIndex"] : undefined;
+    return { action: "turn_completed", ...(turnIndex !== undefined ? { turn_index: turnIndex } : {}) };
+  }
+  if (event["type"] === "message_end") {
+    const msg = typeof event["message"] === "object" && event["message"] !== null
+      ? (event["message"] as Record<string, unknown>)
+      : {};
+    const usage = typeof msg["usage"] === "object" && msg["usage"] !== null
+      ? (msg["usage"] as Record<string, unknown>)
+      : typeof event["usage"] === "object" && event["usage"] !== null
+        ? (event["usage"] as Record<string, unknown>)
+        : null;
+    if (!usage) return null;
+    const input = nonNegativeNumber(usage["input"] ?? usage["input_tokens"]);
+    const output = nonNegativeNumber(usage["output"] ?? usage["output_tokens"]);
+    const total = nonNegativeNumber(usage["totalTokens"] ?? usage["total_tokens"])
+      ?? (input !== null || output !== null ? (input ?? 0) + (output ?? 0) : null);
+    const costObj = typeof usage["cost"] === "object" && usage["cost"] !== null
+      ? (usage["cost"] as Record<string, unknown>)
+      : null;
+    const costUsd = nonNegativeNumber(costObj?.["total"] ?? usage["cost_usd"]);
+    const model = typeof msg["model"] === "string" ? msg["model"] : undefined;
+    const provider = typeof msg["provider"] === "string" ? msg["provider"] : undefined;
+    return {
+      action: "assistant_turn",
+      ...(model ? { model } : {}),
+      ...(provider ? { provider } : {}),
+      ...(input !== null ? { input_tokens: input } : {}),
+      ...(output !== null ? { output_tokens: output } : {}),
+      ...(total !== null ? { total_tokens: total } : {}),
+      ...(costUsd !== null ? { cost_usd: costUsd } : {}),
+    };
+  }
   if (event["type"] === "tool_execution_start" && typeof event["toolName"] === "string") {
     return { action: "tool_started", tool: event["toolName"] };
   }

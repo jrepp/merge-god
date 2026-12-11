@@ -113,10 +113,21 @@ export interface AgentToolTraceEntry {
 
 export interface AgentTelemetrySnapshot {
   model: string | null;
+  model_name?: string | null;
   provider: string | null;
+  api?: string | null;
+  context_window?: number | null;
+  thinking_level?: string | null;
   pi_version: string | null;
+  worktree_path?: string | null;
+  turns_total?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  total_tokens?: number;
+  cost_usd?: number | null;
   tool_calls_total: number;
   tool_calls_failed: number;
+  tool_breakdown?: Record<string, { count: number; failed: number }>;
   restarts: number;
   last_tool: string | null;
   last_tool_detail: string | null;
