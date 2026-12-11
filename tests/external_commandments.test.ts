@@ -6,6 +6,7 @@ import path from "node:path";
 import { describe, test } from "node:test";
 
 import {
+  classifyDownstreamFailureSignals,
   DEFAULT_MERGE_POLICY_RULES,
   deriveExternalCommandments,
   externalCommandmentsPath,
@@ -172,5 +173,27 @@ describe("external commandments derivation and downstream failure revision", () 
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  test("classifyDownstreamFailureSignals maps CI checks and failure text into typed signals", () => {
+    const fromChecks = classifyDownstreamFailureSignals({
+      prNumber: 99,
+      failedChecks: [
+        { name: "golangci-lint", conclusion: "failure" },
+        { name: "unit-tests / vitest", conclusion: "failure" },
+        { name: "codeql-security", conclusion: "failure" },
+      ],
+    });
+    assert.deepEqual(
+      fromChecks.map((s) => s.kind),
+      ["lint_failure", "test_failure", "security_finding"],
+    );
+
+    const fromReason = classifyDownstreamFailureSignals({
+      prNumber: 100,
+      failureReason: "Merge conflict detected in src/router.ts",
+    });
+    assert.equal(fromReason.length, 1);
+    assert.equal(fromReason[0]?.kind, "conflict_failure");
   });
 });
