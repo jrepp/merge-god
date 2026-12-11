@@ -80,6 +80,26 @@ export function activePrStateLabel(labels: unknown[]): string | null {
   return null;
 }
 
+export const DEFAULT_STALE_PROCESSING_MINUTES = 45;
+
+/**
+ * Determine whether a `merge:processing` label is stale (likely orphaned by a
+ * crashed or restarted worker) based on the PR's `updatedAt` timestamp.
+ */
+export function isStaleProcessingLabel(
+  stateLabel: string | null | undefined,
+  updatedAtIso: unknown,
+  staleMinutes = DEFAULT_STALE_PROCESSING_MINUTES,
+  nowMs = Date.now(),
+): boolean {
+  if (normalizedLabel(stateLabel) !== PR_STATE_LABELS.processing.name) return false;
+  if (typeof updatedAtIso !== "string" || !updatedAtIso.trim()) return false;
+  const updatedMs = Date.parse(updatedAtIso);
+  if (!Number.isFinite(updatedMs)) return false;
+  const thresholdMs = Math.max(1, staleMinutes) * 60 * 1000;
+  return nowMs - updatedMs >= thresholdMs;
+}
+
 export function stalePrStateLabelNames(targetState: PrProcessingState): string[] {
   const targetLabel = prStateLabel(targetState).name;
   return prStateLabelNames().filter((label) => label !== targetLabel);

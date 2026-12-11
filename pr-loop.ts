@@ -66,6 +66,9 @@ import {
   type CategorizedPRs,
 } from "./pr_loop_model";
 import {
+  activePrStateLabel,
+  DEFAULT_STALE_PROCESSING_MINUTES,
+  isStaleProcessingLabel,
   PR_STATE_LABELS,
   prStateLabel,
   stalePrStateLabelNames,
@@ -1184,6 +1187,31 @@ export function getOpenPrs(): CategorizedPRs {
   if (!Array.isArray(allPrs)) {
     logJson("fetch_prs", { action: "invalid_type", type: typeof allPrs });
     return { "for-review": [], "for-landing": [], "untagged": [] };
+  }
+
+  // Reclaim orphaned `merge:processing` labels left behind by crashed/restarted workers.
+  const staleMinEnv = Number.parseFloat(process.env["MERGE_GOD_STALE_PROCESSING_MINUTES"] ?? "");
+  const staleMinutes = Number.isFinite(staleMinEnv) && staleMinEnv > 0 ? staleMinEnv : DEFAULT_STALE_PROCESSING_MINUTES;
+  const processingLabelName = prStateLabel("processing").name;
+  for (const raw of allPrs) {
+    if (!raw || typeof raw !== "object") continue;
+    const rec = raw as Record<string, unknown>;
+    const prNum = typeof rec["number"] === "number" ? rec["number"] : null;
+    const labels = Array.isArray(rec["labels"]) ? rec["labels"] : [];
+    const labelNames = labels
+      .map((l) => (typeof l === "string" ? l : l && typeof l === "object" && typeof (l as Record<string, unknown>)["name"] === "string" ? String((l as Record<string, unknown>)["name"]) : ""))
+      .filter(Boolean);
+    const activeState = activePrStateLabel(labelNames);
+    if (prNum && isStaleProcessingLabel(activeState, rec["updatedAt"], staleMinutes)) {
+      const [rmCode] = runCommand(["gh", "pr", "edit", String(prNum), "--remove-label", processingLabelName], undefined, 30);
+      if (rmCode === 0) {
+        rec["labels"] = labels.filter((l) => {
+          const name = typeof l === "string" ? l : l && typeof l === "object" ? String((l as Record<string, unknown>)["name"] ?? "") : "";
+          return name.trim().toLowerCase() !== processingLabelName;
+        });
+        logJson("stale_processing_reclaimed", { pr_number: prNum, stale_minutes: staleMinutes });
+      }
+    }
   }
 
   const result = categorizeOpenPrs(allPrs);
