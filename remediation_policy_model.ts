@@ -64,27 +64,27 @@ const MODE_ORDER: RemediationMode[] = [
 export const REMEDIATION_MODE_LABELS: Record<RemediationMode, RemediationLabelDefinition> = {
   "observe-only": {
     name: "remediation:observe-only",
-    color: "6E7781",
+    color: "57534E",
     description: "Gather evidence only; do not run mutating remediation",
   },
   "validate-only": {
     name: "remediation:validate-only",
-    color: "0E8A16",
+    color: "0E7490",
     description: "Run validation and report fixes without changing the branch",
   },
   "mechanical-fixes": {
     name: "remediation:mechanical-fixes",
-    color: "FBCA04",
+    color: "F9D67A",
     description: "Allow bounded generated, formatting, and mechanical fixes",
   },
   "bounded-fixes": {
     name: "remediation:bounded-fixes",
-    color: "1D76DB",
+    color: "1D4ED8",
     description: "Allow fixes that preserve the PR's retained scope",
   },
   "maintainer-approved": {
     name: "remediation:maintainer-approved",
-    color: "5319E7",
+    color: "7E22CE",
     description: "Allow broader remediation after verified maintainer approval",
   },
 };

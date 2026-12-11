@@ -281,6 +281,7 @@ export class RepoMonitor {
   readonly maxToolCalls: number | null;
   readonly piStallSeconds: number | null;
   readonly piMaxRestarts: number | null;
+  readonly autoTriageLimit: number | null;
   private readonly onChange: ((event: RepoMonitorChangeEvent) => void) | null;
 
   process: ChildProcess | null = null;
@@ -362,6 +363,10 @@ export class RepoMonitor {
     this.piMaxRestarts =
       typeof opts.repoConfig["pi_max_restarts"] === "number" && opts.repoConfig["pi_max_restarts"] >= 0
         ? Math.floor(opts.repoConfig["pi_max_restarts"])
+        : null;
+    this.autoTriageLimit =
+      typeof opts.repoConfig["auto_triage_limit"] === "number" && opts.repoConfig["auto_triage_limit"] >= 0
+        ? Math.floor(opts.repoConfig["auto_triage_limit"])
         : null;
 
     if (this.db) {
@@ -656,6 +661,9 @@ export class RepoMonitor {
     }
     if (this.piMaxRestarts !== null) {
       env["MERGE_GOD_PI_MAX_RESTARTS"] = String(this.piMaxRestarts);
+    }
+    if (this.autoTriageLimit !== null) {
+      env["MERGE_GOD_AUTO_TRIAGE_LIMIT"] = String(this.autoTriageLimit);
     }
     return env;
   }
@@ -1576,6 +1584,9 @@ export class DashboardController {
       }
       if (repoConfig["pi_max_restarts"] === undefined && typeof cfg["pi_max_restarts"] === "number") {
         repoConfig["pi_max_restarts"] = cfg["pi_max_restarts"];
+      }
+      if (repoConfig["auto_triage_limit"] === undefined && typeof cfg["auto_triage_limit"] === "number") {
+        repoConfig["auto_triage_limit"] = cfg["auto_triage_limit"];
       }
 
       const monitor = new RepoMonitor({

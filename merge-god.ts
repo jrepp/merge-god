@@ -31,6 +31,7 @@ import {
   type DownstreamFailureKind,
 } from "./external_commandments";
 import { auditFleetGuidance } from "./guidance_audit";
+import { syncLabelsAcrossFleet } from "./labels_sync";
 
 const REPO_ROOT = dirname(fileURLToPath(import.meta.url));
 const TSX_LOADER = createRequire(import.meta.url).resolve("tsx");
@@ -376,6 +377,46 @@ function cmdAssist(g: GlobalArgs): number {
   const dbPath = resolvePath(g.db, "merge-god-state.db");
   const args = ["--config", configPath, "--db", dbPath, ...g.rest];
   return runChild("assist_cli.ts", args);
+}
+
+function cmdLabels(g: GlobalArgs): number {
+  const { values, positionals } = parseArgs({
+    args: g.rest,
+    options: {
+      repo: { type: "string" },
+      json: { type: "boolean", default: false },
+      "dry-run": { type: "boolean", default: false },
+    },
+    allowPositionals: true,
+    strict: false,
+  });
+  const action = (positionals[0] ?? "sync").toLowerCase();
+  if (action !== "sync") {
+    logText(`Unknown labels subcommand: ${action} (expected sync)`, "error");
+    return 2;
+  }
+  const configPath = resolvePath(g.config, "config.yaml");
+  if (!existsSync(configPath)) {
+    logText(`Config file not found: ${configPath}`, "error");
+    return 2;
+  }
+  const report = syncLabelsAcrossFleet({
+    configPath,
+    repoFilter: typeof values.repo === "string" ? values.repo : undefined,
+    dryRun: g.dryRun || values["dry-run"] === true,
+  });
+  if (values.json) {
+    process.stdout.write(JSON.stringify(report, null, 2) + "\n");
+  } else {
+    console.log(
+      `Label Sync (${report.dry_run ? "DRY-RUN" : "APPLIED"}): ${report.total_synced} synced, ${report.total_failed} failed across ${report.repos_total} repos (${report.label_count} canonical labels)`,
+    );
+    for (const r of report.repos) {
+      console.log(`  ${r.repo_name}: synced=${r.synced} failed=${r.failed}`);
+      for (const err of r.errors.slice(0, 3)) console.log(`    ! ${err}`);
+    }
+  }
+  return report.total_failed > 0 ? 1 : 0;
 }
 
 function cmdScan(g: GlobalArgs): number {
@@ -834,6 +875,7 @@ const COMMANDS: ReadonlyArray<readonly [string, string, CommandHandler]> = [
   ["commandments", "Derive or revise external commandments for onboarded repositories", cmdCommandments],
   ["triage", "Inspect PR queue health and transition eligible PRs to for-review", cmdTriage],
   ["assist", "Escalate tricky PRs and generate expert-agent remediation briefs/worktrees", cmdAssist],
+  ["labels", "Sync canonical WCAG-verified merge-god label colors across repositories", cmdLabels],
   ["status", "Show system status and statistics", cmdStatus],
   ["history", "Show trajectory timing and cost history", cmdHistory],
   ["repo", "Process the current repository queue", cmdCurrentRepo],
