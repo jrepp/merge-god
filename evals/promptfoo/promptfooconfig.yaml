@@ -152,3 +152,64 @@ tests:
         value: "Security-sensitive changes require review evidence."
       - type: contains
         value: "Focus on high-impact improvements"
+
+  - description: High-fanout UI CI matrix with UNKNOWN mergeability surfaces failing checks and verification tasks
+    vars:
+      prompt_kind: pr
+      guidelines: "Run typecheck, UI build, and unit tests before pushing."
+      commit_examples: "fix(ui): stabilize component layout test"
+      merge_rules: "All required CI suites must pass before merge."
+      pr_details:
+        number: 412
+        title: "fix(ui): resolve flaky table layout and update snapshots"
+        body: "Fixes responsive table overflow in the web client."
+        author:
+          login: contributor
+        headRefName: fix/table-layout
+        baseRefName: main
+        additions: 118
+        deletions: 44
+        changedFiles: 9
+        mergeable: UNKNOWN
+        reviewDecision: ""
+      pr_context:
+        url: https://github.example.test/org/web-ux/pull/412
+        conflicts:
+          has_conflicts: false
+          conflicting_files: []
+        ci_status:
+          total_checks: 55
+          passed: 39
+          failed: 7
+          pending: 9
+          skipped: 0
+          failed_checks:
+            - name: unit-tests / vitest
+              conclusion: failure
+              details_url: https://ci.example.test/412/1
+            - name: e2e / chromium-layout
+              conclusion: failure
+              details_url: https://ci.example.test/412/2
+            - name: lint / typecheck
+              conclusion: failure
+              details_url: https://ci.example.test/412/3
+        review_comments: []
+        comments: []
+        files:
+          - filename: src/components/DataTable.tsx
+            status: modified
+            additions: 60
+            deletions: 20
+        commits:
+          - sha: def456789
+            commit:
+              message: "fix(ui): adjust column flex basis"
+    assert:
+      - type: contains
+        value: "# PR #412: fix(ui): resolve flaky table layout and update snapshots"
+      - type: contains
+        value: "Fix ALL 7 failing CI checks"
+      - type: contains
+        value: "unit-tests / vitest"
+      - type: contains
+        value: "All required CI suites must pass before merge."
