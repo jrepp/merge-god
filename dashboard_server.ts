@@ -218,6 +218,12 @@ export async function startDashboardServer(
       return;
     }
 
+    if (method === "GET" && pathname === "/api/active") {
+      const runs = controller.getActiveRuns();
+      sendJson(res, 200, { count: runs.length, runs });
+      return;
+    }
+
     if (method === "GET" && pathname === "/api/events") {
       res.writeHead(200, {
         "Content-Type": "text/event-stream; charset=utf-8",
@@ -303,6 +309,16 @@ export async function startDashboardServer(
         }
         const ok = controller.stopRepo(repoName);
         sendJson(res, 200, { ok });
+        return;
+      }
+
+      if (method === "POST" && action === "restart") {
+        if (!controller.getMonitor(repoName)) {
+          sendJson(res, 404, { error: `Repository not found: ${repoName}` });
+          return;
+        }
+        const ok = controller.restartRepo(repoName);
+        sendJson(res, 200, { ok, restarted: ok });
         return;
       }
     }

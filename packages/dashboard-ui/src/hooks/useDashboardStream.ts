@@ -14,6 +14,7 @@ export interface DashboardStreamState {
   confirmRepo: (repoName: string, approved: boolean) => Promise<void>;
   startRepo: (repoName: string) => Promise<void>;
   stopRepo: (repoName: string) => Promise<void>;
+  restartRepo: (repoName: string) => Promise<void>;
 }
 
 async function postJson(url: string, body?: Record<string, unknown>): Promise<void> {
@@ -106,6 +107,10 @@ export function useDashboardStream(): DashboardStreamState {
     await postJson(`/api/repos/${encodeURIComponent(repoName)}/stop`);
   }, []);
 
+  const restartRepo = useCallback(async (repoName: string) => {
+    await postJson(`/api/repos/${encodeURIComponent(repoName)}/restart`);
+  }, []);
+
   return {
     snapshot,
     status,
@@ -117,5 +122,6 @@ export function useDashboardStream(): DashboardStreamState {
     confirmRepo,
     startRepo,
     stopRepo,
+    restartRepo,
   };
 }

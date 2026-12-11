@@ -226,6 +226,21 @@ describe("dashboard runtime + HTTP/SSE server", () => {
       assert.equal(repoJson.agent_history.length, 1);
       assert.equal(repoJson.pending_confirmation, null);
 
+      // Active run check-in endpoint reports in-flight PRs and restart route re-fires cleanly
+      monitor.processEvent({
+        event: "process_pr",
+        data: { action: "start", pr_number: 99, title: "Active PR", mode: "for-review", head_branch: "feat/x", base_branch: "main" },
+      });
+      const activeRes = await fetch(`${server.url}/api/active`);
+      assert.equal(activeRes.status, 200);
+      const activeJson = (await activeRes.json()) as { count: number; runs: Array<{ repo_name: string; pr_number: number | string | null }> };
+      assert.equal(activeJson.count, 1);
+      assert.equal(activeJson.runs[0]?.repo_name, "sample-repo");
+      assert.equal(activeJson.runs[0]?.pr_number, 99);
+
+      const restartMissing = await fetch(`${server.url}/api/repos/does-not-exist/restart`, { method: "POST" });
+      assert.equal(restartMissing.status, 404);
+
       abort.abort();
     } finally {
       controller.stopAll();
