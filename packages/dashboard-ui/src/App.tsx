@@ -24,6 +24,7 @@ export function App() {
     startRepo,
     stopRepo,
     restartRepo,
+    setWorkers,
   } = useDashboardStream();
 
   const { route, navigate } = useDashboardRoute();
@@ -94,6 +95,35 @@ export function App() {
 
           {/* Controls */}
           <div className="flex items-center gap-2">
+            {snapshot?.worker_pool && (
+              <div
+                className="flex items-center gap-1 border border-[var(--color-border)] bg-[var(--color-bg)] px-2 py-1 font-mono text-xs"
+                title={`Active workers: ${snapshot.worker_pool.active_workers} / Target: ${snapshot.worker_pool.target_workers}`}
+              >
+                <span className="text-[10px] tracking-wider text-[var(--color-text-subtle)] uppercase">Workers</span>
+                <button
+                  type="button"
+                  disabled={snapshot.worker_pool.target_workers <= 0}
+                  onClick={() => void setWorkers(Math.max(0, snapshot.worker_pool!.target_workers - 1))}
+                  className="px-1.5 text-[var(--color-text-muted)] hover:text-[var(--color-primary-bright)] disabled:opacity-35"
+                  aria-label="Decrease workers"
+                >
+                  −
+                </button>
+                <span className="min-w-[1.5rem] text-center font-semibold text-[var(--color-primary-bright)]">
+                  {snapshot.worker_pool.target_workers}
+                </span>
+                <button
+                  type="button"
+                  disabled={snapshot.worker_pool.target_workers >= snapshot.worker_pool.max_workers}
+                  onClick={() => void setWorkers(snapshot.worker_pool!.target_workers + 1)}
+                  className="px-1.5 text-[var(--color-text-muted)] hover:text-[var(--color-primary-bright)] disabled:opacity-35"
+                  aria-label="Increase workers"
+                >
+                  +
+                </button>
+              </div>
+            )}
             <StreamPill status={status} />
             <button
               type="button"

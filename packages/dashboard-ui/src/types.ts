@@ -211,11 +211,18 @@ export interface FleetOverviewSnapshot {
   status_counts: Record<string, number>;
 }
 
+export interface WorkerPoolSnapshot {
+  target_workers: number;
+  active_workers: number;
+  max_workers: number;
+}
+
 export interface DashboardSnapshot {
   started_at: string;
   generated_at: string;
   uptime_ms: number;
   fleet: FleetOverviewSnapshot;
+  worker_pool?: WorkerPoolSnapshot;
   repos: RepoSnapshot[];
   priority_work: PriorityWorkItem[];
   recent_signals: SignalEntry[];

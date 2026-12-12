@@ -15,6 +15,7 @@ export interface DashboardStreamState {
   startRepo: (repoName: string) => Promise<void>;
   stopRepo: (repoName: string) => Promise<void>;
   restartRepo: (repoName: string) => Promise<void>;
+  setWorkers: (workers: number) => Promise<void>;
 }
 
 async function postJson(url: string, body?: Record<string, unknown>): Promise<void> {
@@ -111,6 +112,10 @@ export function useDashboardStream(): DashboardStreamState {
     await postJson(`/api/repos/${encodeURIComponent(repoName)}/restart`);
   }, []);
 
+  const setWorkers = useCallback(async (workers: number) => {
+    await postJson("/api/workers", { workers });
+  }, []);
+
   return {
     snapshot,
     status,
@@ -123,5 +128,6 @@ export function useDashboardStream(): DashboardStreamState {
     startRepo,
     stopRepo,
     restartRepo,
+    setWorkers,
   };
 }

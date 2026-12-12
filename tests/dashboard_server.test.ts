@@ -274,6 +274,29 @@ describe("dashboard runtime + HTTP/SSE server", () => {
       const restartMissing = await fetch(`${server.url}/api/repos/does-not-exist/restart`, { method: "POST" });
       assert.equal(restartMissing.status, 404);
 
+      // Dynamic worker scaling API
+      const scaleUp = await fetch(`${server.url}/api/workers`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workers: 3 }),
+      });
+      assert.equal(scaleUp.status, 200);
+      const scaleUpJson = (await scaleUp.json()) as { ok: boolean; target_workers: number };
+      assert.equal(scaleUpJson.ok, true);
+      assert.equal(scaleUpJson.target_workers, 3);
+
+      const workersGet = await fetch(`${server.url}/api/workers`);
+      assert.equal(workersGet.status, 200);
+      const workersJson = (await workersGet.json()) as { target_workers: number };
+      assert.equal(workersJson.target_workers, 3);
+
+      const badScale = await fetch(`${server.url}/api/workers`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workers: -1 }),
+      });
+      assert.equal(badScale.status, 400);
+
       abort.abort();
     } finally {
       controller.stopAll();
