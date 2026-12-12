@@ -54,6 +54,22 @@ import {
 
 export class DatabaseError extends Error {}
 
+export interface NotificationRecord {
+  id: number;
+  repo_name: string | null;
+  pr_number: number | null;
+  issue_number: number | null;
+  title: string | null;
+  message: string;
+  priority: string;
+  tags: string[];
+  channel: string;
+  delivered: boolean;
+  status_code: number | null;
+  error_message: string | null;
+  created_at: string;
+}
+
 /** Current time as an ISO-8601 UTC string (mirrors `datetime.now(UTC).isoformat()`). */
 function nowIso(): string {
   return new Date().toISOString();
@@ -159,6 +175,25 @@ export class AppStore {
 
       CREATE INDEX IF NOT EXISTS idx_processing_repo_pr
       ON processing_history(repo_name, pr_number, started_at DESC);
+
+      CREATE TABLE IF NOT EXISTS notifications (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          repo_name TEXT,
+          pr_number INTEGER,
+          issue_number INTEGER,
+          title TEXT,
+          message TEXT NOT NULL,
+          priority TEXT NOT NULL DEFAULT 'default',
+          tags TEXT,
+          channel TEXT NOT NULL DEFAULT 'ntfy',
+          delivered INTEGER DEFAULT 0,
+          status_code INTEGER,
+          error_message TEXT,
+          created_at TIMESTAMP NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_notifications_created_at
+      ON notifications(created_at DESC, id DESC);
 
       CREATE TABLE IF NOT EXISTS agent_sessions (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3144,5 +3179,103 @@ export class AppStore {
       payload: parseJsonObject(row["payload"]),
       created_at: String(row["created_at"]),
     };
+  }
+
+  recordNotification(input: {
+    repo_name?: string | null;
+    pr_number?: number | null;
+    issue_number?: number | null;
+    title?: string | null;
+    message: string;
+    priority?: string;
+    tags?: string[];
+    channel?: string;
+    delivered?: boolean;
+    status_code?: number | null;
+    error_message?: string | null;
+    created_at?: string;
+  }): NotificationRecord {
+    const createdAt = input.created_at ?? nowIso();
+    const priority = input.priority || "default";
+    const channel = input.channel || "ntfy";
+    const tags = Array.isArray(input.tags) ? input.tags.filter((t): t is string => typeof t === "string") : [];
+    const delivered = Boolean(input.delivered);
+    const result = this.db.prepare(`
+      INSERT INTO notifications (
+        repo_name, pr_number, issue_number, title, message, priority, tags,
+        channel, delivered, status_code, error_message, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      input.repo_name ?? null,
+      input.pr_number ?? null,
+      input.issue_number ?? null,
+      input.title ?? null,
+      input.message,
+      priority,
+      stringifyJson(tags),
+      channel,
+      b2i(delivered),
+      input.status_code ?? null,
+      input.error_message ?? null,
+      createdAt,
+    );
+    return {
+      id: Number(result.lastInsertRowid),
+      repo_name: input.repo_name ?? null,
+      pr_number: input.pr_number ?? null,
+      issue_number: input.issue_number ?? null,
+      title: input.title ?? null,
+      message: input.message,
+      priority,
+      tags,
+      channel,
+      delivered,
+      status_code: input.status_code ?? null,
+      error_message: input.error_message ?? null,
+      created_at: createdAt,
+    };
+  }
+
+  listNotifications(options?: {
+    limit?: number;
+    repoName?: string;
+    priority?: string;
+  }): NotificationRecord[] {
+    const limit = Math.max(1, Math.min(500, options?.limit ?? 100));
+    const clauses: string[] = [];
+    const params: (string | number)[] = [];
+    if (options?.repoName) {
+      clauses.push("repo_name = ?");
+      params.push(options.repoName);
+    }
+    if (options?.priority) {
+      clauses.push("priority = ?");
+      params.push(options.priority);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    params.push(limit);
+    const rows = this.db.prepare(`
+      SELECT id, repo_name, pr_number, issue_number, title, message, priority,
+             tags, channel, delivered, status_code, error_message, created_at
+      FROM notifications
+      ${where}
+      ORDER BY id DESC
+      LIMIT ?
+    `).all(...params) as Record<string, unknown>[];
+    return rows.map((row) => ({
+      id: Number(row["id"]),
+      repo_name: strOrNull(row["repo_name"]),
+      pr_number: numOrNull(row["pr_number"]),
+      issue_number: numOrNull(row["issue_number"]),
+      title: strOrNull(row["title"]),
+      message: String(row["message"] ?? ""),
+      priority: String(row["priority"] ?? "default"),
+      tags: parseJsonArray<string>(row["tags"]),
+      channel: String(row["channel"] ?? "ntfy"),
+      delivered: Boolean(row["delivered"]),
+      status_code: numOrNull(row["status_code"]),
+      error_message: strOrNull(row["error_message"]),
+      created_at: String(row["created_at"]),
+    }));
   }
 }

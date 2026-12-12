@@ -8,6 +8,7 @@ import { SectorsPage } from "./components/SectorsPage";
 import { LedgerPage } from "./components/LedgerPage";
 import { RepoDetailView } from "./components/RepoDetailView";
 import { AgentActivityView } from "./components/AgentActivityView";
+import { AlertsPage, isProblemPriority } from "./components/AlertsPage";
 import { DecreesPage } from "./components/DecreesPage";
 import { MergeTridentMark, OrnateFrame } from "./components/SacredSigil";
 
@@ -47,6 +48,8 @@ export function App() {
 
   const uptimeMs = snapshot ? Math.max(0, nowMs - Date.parse(snapshot.started_at)) : 0;
   const pendingCount = snapshot?.pending_confirmations.length ?? 0;
+  const notifications = snapshot?.notifications ?? [];
+  const problemAlertCount = notifications.filter((n) => isProblemPriority(n.priority)).length;
 
   return (
     <div className="min-h-screen bg-[var(--color-bg)] text-[var(--color-text)]">
@@ -83,6 +86,14 @@ export function App() {
             <NavLink page="ledger" active={route.page === "ledger"} onNavigate={navigate} glyph="≡" label="Ledger" />
             <NavLink page="vaults" active={route.page === "vaults"} onNavigate={navigate} glyph="⚔" label="Vaults" />
             <NavLink page="acolytes" active={route.page === "acolytes"} onNavigate={navigate} glyph="✦" label="Acolytes" />
+            <NavLink
+              page="alerts"
+              active={route.page === "alerts"}
+              onNavigate={navigate}
+              glyph="⚡"
+              label={problemAlertCount > 0 ? `Alerts (${problemAlertCount})` : "Alerts"}
+              alert={problemAlertCount > 0}
+            />
             <NavLink
               page="decrees"
               active={route.page === "decrees"}
@@ -215,6 +226,14 @@ export function App() {
                 nowMs={nowMs}
                 onSelectRepo={(name) => navigate("acolytes", name)}
                 onRestartRepo={restartRepo}
+              />
+            )}
+
+            {route.page === "alerts" && (
+              <AlertsPage
+                notifications={notifications}
+                nowMs={nowMs}
+                onSelectRepo={(name) => navigate("vaults", name)}
               />
             )}
 

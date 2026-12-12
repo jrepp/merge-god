@@ -38,6 +38,7 @@ import {
   type AgentObservationSnapshot,
   type AgentTelemetrySnapshot,
   type DashboardSnapshot,
+  type NotificationSnapshot,
   type PendingConfirmationSnapshot,
   type PrQueueSnapshot,
   type ProcessingPrSnapshot,
@@ -255,8 +256,9 @@ export class LogWriter {
 }
 
 export interface RepoMonitorChangeEvent {
-  type: "state" | "confirmation" | "log";
+  type: "state" | "confirmation" | "log" | "notification";
   repoName: string;
+  notification?: NotificationSnapshot;
 }
 
 export class RepoMonitor {
@@ -868,6 +870,8 @@ export class RepoMonitor {
       this.handleGitOpsEvent(data);
     } else if (eventType === "metric") {
       this.handleMetricEvent(data);
+    } else if (eventType === "notification") {
+      this.handleNotificationEvent(data);
     } else if (eventType === "pi_startup") {
       const modelCfg = asRecord(data["model_config"]);
       const piCfg = asRecord(data["pi_configuration"]);
@@ -1346,6 +1350,81 @@ export class RepoMonitor {
     }
   }
 
+  private handleNotificationEvent(data: Record<string, unknown>): void {
+    const title = toStr(data["title"]).trim() || null;
+    const message = toStr(data["message"]).trim() || title || "Notification";
+    const priority = toStr(data["priority"]).trim() || "default";
+    const rawTags = data["tags"];
+    const tags = Array.isArray(rawTags)
+      ? rawTags.filter((t): t is string => typeof t === "string")
+      : [];
+    const prNumber = typeof data["pr_number"] === "number"
+      ? data["pr_number"]
+      : (typeof this.current_pr === "number" ? this.current_pr : null);
+    const issueNumber = typeof data["issue_number"] === "number" ? data["issue_number"] : null;
+    const delivered = typeof data["delivered"] === "boolean"
+      ? data["delivered"]
+      : toStr(data["action"]) === "sent";
+    const statusCode = typeof data["status"] === "number" ? data["status"] : null;
+    const errorMessage = toStr(data["error"]).trim() || null;
+    const createdAt = nowIso();
+
+    let snapshot: NotificationSnapshot;
+    if (this.db) {
+      try {
+        snapshot = this.db.appStore.recordNotification({
+          repo_name: this.name,
+          pr_number: prNumber,
+          issue_number: issueNumber,
+          title,
+          message,
+          priority,
+          tags,
+          channel: "ntfy",
+          delivered,
+          status_code: statusCode,
+          error_message: errorMessage,
+          created_at: createdAt,
+        });
+      } catch {
+        snapshot = {
+          id: Date.now(),
+          repo_name: this.name,
+          pr_number: prNumber,
+          issue_number: issueNumber,
+          title,
+          message,
+          priority,
+          tags,
+          channel: "ntfy",
+          delivered,
+          status_code: statusCode,
+          error_message: errorMessage,
+          created_at: createdAt,
+        };
+      }
+    } else {
+      snapshot = {
+        id: Date.now(),
+        repo_name: this.name,
+        pr_number: prNumber,
+        issue_number: issueNumber,
+        title,
+        message,
+        priority,
+        tags,
+        channel: "ntfy",
+        delivered,
+        status_code: statusCode,
+        error_message: errorMessage,
+        created_at: createdAt,
+      };
+    }
+
+    this.logs.append(`[${priority.toUpperCase()}] ${title ?? "Notification"}: ${message.replace(/\s+/g, " ").slice(0, 140)}`);
+    this.onChange?.({ type: "notification", repoName: this.name, notification: snapshot });
+  }
+
   private handleAgentError(data: Record<string, unknown>): void {
     const error = toStr(data["error"], "Unknown error");
     const errorType = toStr(data["error_type"]);
@@ -1461,6 +1540,7 @@ export class DashboardController {
   private activeWorkerLoops = 0;
   private dispatchCursor = 0;
   private readonly inFlightRepos = new Set<string>();
+  private recentNotifications: NotificationSnapshot[] = [];
   private workflowPollHandle: ReturnType<typeof setInterval> | null = null;
   private notifyTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -1479,6 +1559,11 @@ export class DashboardController {
         const appStore = new AppStore(resolvedDbPath);
         this.db = { syncStore, appStore };
         this.dbPath = resolvedDbPath;
+        try {
+          this.recentNotifications = appStore.listNotifications({ limit: 100 });
+        } catch {
+          this.recentNotifications = [];
+        }
         this.logWriter?.log(`Database initialized: ${resolvedDbPath}`);
       } catch (e) {
         if (isDbError(e)) {
@@ -1602,7 +1687,13 @@ export class DashboardController {
         db: this.db,
         dbPath: this.dbPath,
         onChange: (ev) => {
-          this.scheduleNotify(`${ev.repoName}:${ev.type}`, ev.type === "confirmation");
+          if (ev.type === "notification" && ev.notification) {
+            this.recentNotifications = [ev.notification, ...this.recentNotifications].slice(0, 150);
+          }
+          this.scheduleNotify(
+            `${ev.repoName}:${ev.type}`,
+            ev.type === "confirmation" || ev.type === "notification",
+          );
         },
       });
       this.monitors.push(monitor);
@@ -1628,7 +1719,27 @@ export class DashboardController {
         this.monitors.map((m) => m.toSnapshot()),
       ),
       worker_pool: this.getWorkerPoolStatus(),
+      notifications: this.getNotifications({ limit: 100 }),
     };
+  }
+
+  getNotifications(options?: { limit?: number; repoName?: string; priority?: string }): NotificationSnapshot[] {
+    const limit = Math.max(1, Math.min(500, options?.limit ?? 100));
+    if (this.db) {
+      try {
+        return this.db.appStore.listNotifications({
+          limit,
+          repoName: options?.repoName,
+          priority: options?.priority,
+        });
+      } catch {
+        // fall through to in-memory buffer
+      }
+    }
+    let items = this.recentNotifications;
+    if (options?.repoName) items = items.filter((n) => n.repo_name === options.repoName);
+    if (options?.priority) items = items.filter((n) => n.priority === options.priority);
+    return items.slice(0, limit);
   }
 
   getWorkerPoolStatus(): { target_workers: number; active_workers: number; max_workers: number } {
