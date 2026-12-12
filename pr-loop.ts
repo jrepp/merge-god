@@ -398,6 +398,13 @@ export async function requestConfirmation(
  *
  * Returns true if sent successfully, false otherwise.
  */
+function parseNotificationRef(text: string, pattern: RegExp): number | null {
+  const m = text.match(pattern);
+  if (!m?.[1]) return null;
+  const n = Number.parseInt(m[1], 10);
+  return Number.isFinite(n) ? n : null;
+}
+
 export async function sendNotification(
   message: string,
   title: string | null = null,
@@ -405,6 +412,11 @@ export async function sendNotification(
   tags: string[] | null = null,
 ): Promise<boolean> {
   const topicUrl = "https://ntfy.sh/merge-god-sez";
+  const combined = `${title ?? ""}\n${message}`;
+  const prNumber = parseNotificationRef(combined, /\bPR\s+#(\d+)\b/i);
+  const issueNumber = parseNotificationRef(combined, /\bIssue\s+#(\d+)\b/i);
+  const cleanTags = tags ?? [];
+
   try {
     const headers: Record<string, string> = {
       "Content-Type": "text/plain; charset=utf-8",
@@ -428,13 +440,33 @@ export async function sendNotification(
         signal: AbortSignal.timeout(10_000),
       }),
     );
-    if (execution.outcome === "would_execute") return true;
+    if (execution.outcome === "would_execute") {
+      logJson("notification", {
+        action: "dry_run",
+        title,
+        message,
+        priority,
+        tags: cleanTags,
+        pr_number: prNumber,
+        issue_number: issueNumber,
+        delivered: false,
+        message_length: message.length,
+      });
+      return true;
+    }
     const response = execution.value!;
 
     if (response.status === 200) {
       logJson("notification", {
         action: "sent",
         title,
+        message,
+        priority,
+        tags: cleanTags,
+        pr_number: prNumber,
+        issue_number: issueNumber,
+        delivered: true,
+        status: response.status,
         message_length: message.length,
       });
       return true;
@@ -443,6 +475,13 @@ export async function sendNotification(
       action: "failed",
       status: response.status,
       title,
+      message,
+      priority,
+      tags: cleanTags,
+      pr_number: prNumber,
+      issue_number: issueNumber,
+      delivered: false,
+      message_length: message.length,
     });
     return false;
   } catch (e) {
@@ -450,6 +489,13 @@ export async function sendNotification(
       action: "error",
       error: errMsg(e),
       title,
+      message,
+      priority,
+      tags: cleanTags,
+      pr_number: prNumber,
+      issue_number: issueNumber,
+      delivered: false,
+      message_length: message.length,
     });
     return false;
   }

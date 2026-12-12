@@ -27,6 +27,9 @@ export function SanctumOverviewPage({ snapshot, onNavigate, onRestartRepo }: San
   const hasRisk = fleet.problems > 0 || fleet.failing_ci > 0 || fleet.workflow_failed > 0;
   const queuedTotal = fleet.review_queue + fleet.landing_queue;
   const activeRuns = repos.filter((r) => r.processing_pr !== null || r.agent_running);
+  const recentProblemAlerts = (snapshot.notifications ?? [])
+    .filter((n) => ["high", "urgent", "max"].includes(n.priority.toLowerCase()))
+    .slice(0, 3);
 
   const handleRestart = async (repoName: string) => {
     if (!onRestartRepo) return;
@@ -40,6 +43,48 @@ export function SanctumOverviewPage({ snapshot, onNavigate, onRestartRepo }: San
 
   return (
     <div className="space-y-6">
+      {recentProblemAlerts.length > 0 && (
+        <OrnateFrame
+          title="Recent Problem Alerts"
+          subtitle="High-priority notifications mirrored from ntfy"
+          variant="crimson"
+          right={
+            <button
+              type="button"
+              onClick={() => onNavigate("alerts")}
+              className="border border-[var(--color-red)]/60 bg-[var(--color-red)]/15 px-2.5 py-1 font-mono text-xs text-[var(--color-red)] hover:bg-[var(--color-red)]/25"
+            >
+              View all alerts →
+            </button>
+          }
+        >
+          <div className="space-y-2">
+            {recentProblemAlerts.map((n) => (
+              <div
+                key={`${n.id}-${n.created_at}`}
+                className="flex flex-wrap items-start justify-between gap-2 border border-[var(--color-red)]/35 bg-[var(--color-bg)]/70 px-3 py-2 font-mono text-xs"
+              >
+                <div className="min-w-0 flex-1">
+                  <span className="font-semibold text-[var(--color-red)]">
+                    [{n.priority.toUpperCase()}] {n.title || "Alert"}
+                  </span>
+                  {n.repo_name && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate("vaults", n.repo_name)}
+                      className="ml-2 text-[var(--color-primary-bright)] underline-offset-2 hover:underline"
+                    >
+                      {n.repo_name}
+                    </button>
+                  )}
+                  <p className="mt-0.5 truncate text-[var(--color-text-muted)]">{n.message}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </OrnateFrame>
+      )}
+
       {/* At-a-Glance Sanctum Altar */}
       <OrnateFrame
         title="Sanctum of the Merge"

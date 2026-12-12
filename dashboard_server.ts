@@ -224,6 +224,21 @@ export async function startDashboardServer(
       return;
     }
 
+    if (method === "GET" && pathname === "/api/notifications") {
+      const parsedUrl = new URL(req.url ?? pathname, "http://127.0.0.1");
+      const limitRaw = parsedUrl.searchParams.get("limit");
+      const limit = limitRaw ? Number.parseInt(limitRaw, 10) : 100;
+      const priority = parsedUrl.searchParams.get("priority") || undefined;
+      const repoName = parsedUrl.searchParams.get("repo") || undefined;
+      const notifications = controller.getNotifications({
+        limit: Number.isFinite(limit) ? limit : 100,
+        priority,
+        repoName,
+      });
+      sendJson(res, 200, { count: notifications.length, notifications });
+      return;
+    }
+
     if (method === "GET" && pathname === "/api/workers") {
       sendJson(res, 200, controller.getWorkerPoolStatus());
       return;

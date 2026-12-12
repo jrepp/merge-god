@@ -217,12 +217,29 @@ export interface WorkerPoolSnapshot {
   max_workers: number;
 }
 
+export interface NotificationEntry {
+  id: number;
+  repo_name: string | null;
+  pr_number: number | null;
+  issue_number: number | null;
+  title: string | null;
+  message: string;
+  priority: string;
+  tags: string[];
+  channel: string;
+  delivered: boolean;
+  status_code: number | null;
+  error_message: string | null;
+  created_at: string;
+}
+
 export interface DashboardSnapshot {
   started_at: string;
   generated_at: string;
   uptime_ms: number;
   fleet: FleetOverviewSnapshot;
   worker_pool?: WorkerPoolSnapshot;
+  notifications?: NotificationEntry[];
   repos: RepoSnapshot[];
   priority_work: PriorityWorkItem[];
   recent_signals: SignalEntry[];

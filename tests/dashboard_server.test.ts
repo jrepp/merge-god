@@ -297,6 +297,33 @@ describe("dashboard runtime + HTTP/SSE server", () => {
       });
       assert.equal(badScale.status, 400);
 
+      // In-app notifications mirror (ntfy events)
+      monitor.processEvent({
+        event: "notification",
+        data: {
+          action: "sent",
+          title: "PR #99 - Failed",
+          message: "Context gather failed: git fetch timeout",
+          priority: "high",
+          tags: ["x", "warning"],
+          pr_number: 99,
+          delivered: true,
+          status: 200,
+        },
+      });
+      const notifRes = await fetch(`${server.url}/api/notifications?priority=high`);
+      assert.equal(notifRes.status, 200);
+      const notifJson = (await notifRes.json()) as {
+        count: number;
+        notifications: Array<{ title: string | null; message: string; priority: string; repo_name: string | null; pr_number: number | null; delivered: boolean }>;
+      };
+      assert.equal(notifJson.count, 1);
+      assert.equal(notifJson.notifications[0]?.title, "PR #99 - Failed");
+      assert.equal(notifJson.notifications[0]?.priority, "high");
+      assert.equal(notifJson.notifications[0]?.repo_name, "sample-repo");
+      assert.equal(notifJson.notifications[0]?.pr_number, 99);
+      assert.equal(notifJson.notifications[0]?.delivered, true);
+
       abort.abort();
     } finally {
       controller.stopAll();
