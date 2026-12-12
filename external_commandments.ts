@@ -346,9 +346,13 @@ export function classifyDownstreamFailureSignals(opts: {
   const text = `${opts.failureReason ?? ""}\n${opts.stderr ?? ""}`.trim();
   const lower = text.toLowerCase();
 
-  for (const check of (opts.failedChecks ?? []).slice(0, 3)) {
+  const NON_FAILURE_CONCLUSIONS = new Set(["cancelled", "canceled", "skipped", "neutral", "stale", "success"]);
+  for (const check of (opts.failedChecks ?? []).slice(0, 5)) {
     const name = check.name?.trim();
     if (!name) continue;
+    const conclusionLower = (check.conclusion ?? "failure").trim().toLowerCase();
+    if (NON_FAILURE_CONCLUSIONS.has(conclusionLower)) continue;
+    if (signals.length >= 3) break;
     const checkLower = name.toLowerCase();
     const kind: DownstreamFailureKind =
       /lint|fmt|format|typecheck|tsc|clippy|ruff|eslint/.test(checkLower)

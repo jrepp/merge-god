@@ -1158,6 +1158,7 @@ export class RepoMonitor {
     if (action === "start") {
       this.current_pr = `PR #${prNumber}`;
       this.status = "processing";
+      this.agentTelemetry = null;
       const title = toStr(data["title"]);
       const mode = toStr(data["mode"], toStr(data["head_branch"]));
       const headBranch = toStr(data["head_branch"]);

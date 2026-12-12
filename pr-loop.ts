@@ -2587,6 +2587,21 @@ export function inspectRepositoryIdentity(repoPath: string): RepositoryIdentity 
     30,
   );
   if (returncode !== 0) {
+    // Fall back to local `git remote get-url origin` so transient sleep/VPN/API blips
+    // do not fail repository identity validation when the remote URL is already configured.
+    const [gitCode, gitOut] = runCommand(["git", "remote", "get-url", "origin"], repoPath, 10);
+    if (gitCode === 0 && gitOut.trim()) {
+      const fallback = parseRepositoryIdentity(gitOut.trim());
+      if (fallback) {
+        logJson("validation_info", {
+          action: "fallback_origin_remote",
+          path: repoPath,
+          repo: fallback.name_with_owner,
+          gh_stderr: stderr.slice(0, 140),
+        });
+        return fallback;
+      }
+    }
     logJson("validation_error", {
       error: "Could not resolve the GitHub repository from the checkout remote.",
       path: repoPath,
