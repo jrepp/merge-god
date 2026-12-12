@@ -109,6 +109,14 @@ interface GlobalArgs {
   rest: string[];
 }
 
+function cmdAutoDeploy(g: GlobalArgs): number {
+  const args = [...g.rest];
+  const hasPositionalConfig = args.some((arg) => !arg.startsWith("-"));
+  if (!hasPositionalConfig) args.unshift(resolvePath(g.config, "config.yaml"));
+  if (g.dryRun && !args.includes("--dry-run")) args.push("--dry-run");
+  return runChild("auto_deploy.ts", args);
+}
+
 function cmdDashboard(g: GlobalArgs): number {
   logText("Starting merge-god web dashboard...");
   const configPath = resolvePath(g.config, "config.yaml");
@@ -883,6 +891,7 @@ const COMMANDS: ReadonlyArray<readonly [string, string, CommandHandler]> = [
   ["resume", "Resume interrupted pull-request work", (g) => cmdPrWorkflow(g, "resume")],
   ["new-pr", "Prepare a branch or worktree and open a tagged draft PR", cmdNewPr],
   ["dashboard", "Run the real-time web dashboard", cmdDashboard],
+  ["auto-deploy", "Supervise dashboard worker with automatic git pull, UI rebuild, and rolling restart", cmdAutoDeploy],
   ["duplicates", "Analyze duplicate pull requests", cmdDuplicates],
   ["run", "Run the configured repository queue", cmdPrLoop],
   ["workers", "Run the striped multi-repo worker pool", cmdWorkers],
