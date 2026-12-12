@@ -224,6 +224,28 @@ export async function startDashboardServer(
       return;
     }
 
+    if (method === "GET" && pathname === "/api/workers") {
+      sendJson(res, 200, controller.getWorkerPoolStatus());
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/workers") {
+      let body: Record<string, unknown>;
+      try {
+        body = await readJsonBody(req);
+      } catch (err) {
+        sendJson(res, 400, { error: err instanceof Error ? err.message : "Invalid body" });
+        return;
+      }
+      const raw = body["workers"];
+      if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 0) {
+        sendJson(res, 400, { error: "Field 'workers' (non-negative integer) is required" });
+        return;
+      }
+      sendJson(res, 200, { ok: true, ...controller.setWorkerCount(raw) });
+      return;
+    }
+
     if (method === "GET" && pathname === "/api/events") {
       res.writeHead(200, {
         "Content-Type": "text/event-stream; charset=utf-8",

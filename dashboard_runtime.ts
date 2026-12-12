@@ -1457,6 +1457,10 @@ export class DashboardController {
   private dbPath: string | null = null;
   private readonly listeners = new Set<SnapshotListener>();
   private running = false;
+  private targetWorkers = 0;
+  private activeWorkerLoops = 0;
+  private dispatchCursor = 0;
+  private readonly inFlightRepos = new Set<string>();
   private workflowPollHandle: ReturnType<typeof setInterval> | null = null;
   private notifyTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -1618,10 +1622,37 @@ export class DashboardController {
     for (const m of this.monitors) {
       if (m.enabled) m.refreshWorkflowSnapshot();
     }
-    return buildDashboardSnapshot(
-      this.startTime,
-      this.monitors.map((m) => m.toSnapshot()),
-    );
+    return {
+      ...buildDashboardSnapshot(
+        this.startTime,
+        this.monitors.map((m) => m.toSnapshot()),
+      ),
+      worker_pool: this.getWorkerPoolStatus(),
+    };
+  }
+
+  getWorkerPoolStatus(): { target_workers: number; active_workers: number; max_workers: number } {
+    const enabledCount = this.monitors.filter((m) => m.enabled).length;
+    const maxWorkers = Math.max(16, enabledCount);
+    return {
+      target_workers: this.targetWorkers,
+      active_workers: this.activeWorkerLoops,
+      max_workers: maxWorkers,
+    };
+  }
+
+  /** Dynamically scale the concurrent worker pool live without restarting the dashboard. */
+  setWorkerCount(requested: number): { target_workers: number; active_workers: number; max_workers: number } {
+    const enabledCount = this.monitors.filter((m) => m.enabled).length;
+    const maxWorkers = Math.max(16, enabledCount);
+    const clamped = Math.max(0, Math.min(maxWorkers, Math.floor(requested)));
+    this.targetWorkers = clamped;
+    this.logWriter?.log(`Scaled worker pool target to ${clamped} (active=${this.activeWorkerLoops})`);
+    if (this.running) {
+      this.ensureWorkerLoops();
+    }
+    this.scheduleNotify("workers_scaled", true);
+    return this.getWorkerPoolStatus();
   }
 
   getRepoSnapshot(name: string): RepoSnapshot | null {
@@ -1636,15 +1667,13 @@ export class DashboardController {
     const enabled = this.monitors.filter((m) => m.enabled);
 
     if (this.workers && this.workers > 0) {
-      // Hide striped worker-pool concurrency behind the unified controller + SSE stream.
-      const stripes = stripeRepos(enabled, this.workers);
+      this.targetWorkers = this.workers;
       for (const monitor of enabled) {
         void monitor.initializeStateTracker();
       }
-      for (const stripe of stripes) {
-        void this.runWorkerStripe(stripe);
-      }
+      this.ensureWorkerLoops();
     } else {
+      this.targetWorkers = enabled.length;
       for (const monitor of enabled) monitor.start();
     }
 
@@ -1656,15 +1685,47 @@ export class DashboardController {
     this.scheduleNotify("started", true);
   }
 
-  private async runWorkerStripe(stripe: RepoMonitor[]): Promise<void> {
-    while (this.running && stripe.length > 0) {
-      for (const monitor of stripe) {
-        if (!this.running) return;
-        if (monitor.status === "stopped") continue;
-        await monitor.runBoundedPass();
-        if (!this.running) return;
+  private ensureWorkerLoops(): void {
+    while (this.running && this.activeWorkerLoops < this.targetWorkers) {
+      this.activeWorkerLoops += 1;
+      void this.runDynamicWorker();
+    }
+  }
+
+  private pickNextAvailableMonitor(): RepoMonitor | null {
+    const enabled = this.monitors.filter((m) => m.enabled && m.status !== "stopped");
+    if (enabled.length === 0) return null;
+    for (let i = 0; i < enabled.length; i++) {
+      const idx = (this.dispatchCursor + i) % enabled.length;
+      const candidate = enabled[idx]!;
+      if (!this.inFlightRepos.has(candidate.name)) {
+        this.dispatchCursor = (idx + 1) % enabled.length;
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  private async runDynamicWorker(): Promise<void> {
+    try {
+      while (this.running && this.activeWorkerLoops <= this.targetWorkers) {
+        const monitor = this.pickNextAvailableMonitor();
+        if (!monitor) {
+          await new Promise((r) => setTimeout(r, Math.max(1000, this.passDelaySeconds * 1000)));
+          continue;
+        }
+        this.inFlightRepos.add(monitor.name);
+        try {
+          await monitor.runBoundedPass();
+        } finally {
+          this.inFlightRepos.delete(monitor.name);
+        }
+        if (!this.running || this.activeWorkerLoops > this.targetWorkers) break;
         await new Promise((r) => setTimeout(r, this.passDelaySeconds * 1000));
       }
+    } finally {
+      this.activeWorkerLoops = Math.max(0, this.activeWorkerLoops - 1);
+      this.scheduleNotify("worker_exited");
     }
   }
 
