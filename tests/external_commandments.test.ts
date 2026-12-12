@@ -179,6 +179,8 @@ describe("external commandments derivation and downstream failure revision", () 
     const fromChecks = classifyDownstreamFailureSignals({
       prNumber: 99,
       failedChecks: [
+        { name: "pr-checks / Cancelled Job", conclusion: "CANCELLED" },
+        { name: "pr-checks / Skipped Job", conclusion: "SKIPPED" },
         { name: "golangci-lint", conclusion: "failure" },
         { name: "unit-tests / vitest", conclusion: "failure" },
         { name: "codeql-security", conclusion: "failure" },
