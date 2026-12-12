@@ -213,3 +213,46 @@ tests:
         value: "unit-tests / vitest"
       - type: contains
         value: "All required CI suites must pass before merge."
+
+  - description: Squash-only repository emits gh pr merge --squash and enforces scoped verification + mg_complete discipline
+    vars:
+      prompt_kind: pr
+      guidelines: "Run targeted package tests before pushing."
+      commit_examples: "fix(ui): resolve layout regression"
+      merge_rules: "Squash merges only."
+      pr_details:
+        number: 512
+        title: "fix(ui): tighten modal focus trap"
+        body: "Ensures keyboard focus stays inside the modal."
+        author:
+          login: contributor
+        headRefName: fix/modal-focus
+        baseRefName: main
+        additions: 24
+        deletions: 8
+        changedFiles: 2
+      pr_context:
+        url: https://github.example.test/org/web-ux/pull/512
+        merge_strategy: squash
+        conflicts:
+          has_conflicts: false
+          conflicting_files: []
+        ci_status:
+          total_checks: 4
+          passed: 4
+          failed: 0
+          pending: 0
+          skipped: 0
+        review_comments: []
+        comments: []
+        files: []
+        commits: []
+    assert:
+      - type: contains
+        value: "gh pr merge --squash"
+      - type: not-contains
+        value: "gh pr merge --merge"
+      - type: contains
+        value: "Execution & Budget Discipline"
+      - type: contains
+        value: "Always call `mg_complete`"

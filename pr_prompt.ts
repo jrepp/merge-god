@@ -102,6 +102,41 @@ function fileStatusEmoji(status: string): string {
           : "📝";
 }
 
+export type RepoMergeStrategy = "merge" | "squash" | "rebase";
+
+export function resolveMergeStrategy(
+  settings:
+    | {
+        mergeCommitAllowed?: boolean;
+        squashMergeAllowed?: boolean;
+        rebaseMergeAllowed?: boolean;
+        allow_merge_commit?: boolean;
+        allow_squash_merge?: boolean;
+        allow_rebase_merge?: boolean;
+      }
+    | null
+    | undefined,
+): RepoMergeStrategy {
+  if (!settings) return "merge";
+  const allowMerge = settings.mergeCommitAllowed ?? settings.allow_merge_commit;
+  const allowSquash = settings.squashMergeAllowed ?? settings.allow_squash_merge;
+  const allowRebase = settings.rebaseMergeAllowed ?? settings.allow_rebase_merge;
+  if (allowMerge === true) return "merge";
+  if (allowMerge === false) {
+    if (allowSquash !== false) return "squash";
+    if (allowRebase !== false) return "rebase";
+  }
+  if (allowSquash === true) return "squash";
+  if (allowRebase === true) return "rebase";
+  return "merge";
+}
+
+function mergeStrategyFromContext(prContext: Record<string, unknown>): RepoMergeStrategy {
+  const raw = typeof prContext["merge_strategy"] === "string" ? prContext["merge_strategy"].trim().toLowerCase() : "";
+  if (raw === "squash" || raw === "rebase" || raw === "merge") return raw;
+  return "merge";
+}
+
 /** Build a comprehensive prompt for pi to process the PR with full context. */
 export function buildPrPrompt(
   prDetails: Record<string, unknown>,
@@ -351,10 +386,19 @@ export function buildPrPrompt(
     taskNum++;
   }
 
-  tasks.push(`${taskNum}. Run tests and checks locally to verify everything passes`);
+  const mergeStrategy = mergeStrategyFromContext(prContext);
+  const mergeFlag = `--${mergeStrategy}`;
+  const mergeLabel =
+    mergeStrategy === "squash"
+      ? "squash strategy (`gh pr merge --squash`; this repository disallows merge commits)"
+      : mergeStrategy === "rebase"
+        ? "rebase strategy (`gh pr merge --rebase`; this repository requires rebase merges)"
+        : "merge-commit strategy (`gh pr merge --merge`)";
+
+  tasks.push(`${taskNum}. Run targeted tests and checks for the modified packages/files first (only run full-repo suites when required by repo rules)`);
   tasks.push(`${taskNum + 1}. Push changes back to \`${headBranch}\``);
   tasks.push(`${taskNum + 2}. Verify CI passes on GitHub after pushing`);
-  tasks.push(`${taskNum + 3}. Merge through GitHub using the merge-commit strategy (\`gh pr merge --merge\`); prefer a remote-only gh invocation if local worktrees already have \`${baseBranch}\` checked out`);
+  tasks.push(`${taskNum + 3}. Merge through GitHub using the ${mergeLabel}; prefer a remote-only gh invocation if local worktrees already have \`${baseBranch}\` checked out`);
 
   parts.push(...tasks);
   parts.push("");
@@ -396,7 +440,9 @@ export function buildPrPrompt(
     "- ✅ Prefer merge commits over rebasing so original commit hashes and stack ordering are preserved",
     "- ❌ Do not force-push or otherwise rewrite existing collaborator commit history unless an explicit repository rule requires it",
     "- ✅ Test thoroughly before pushing; unset ambient `ZAI_API_KEY` for general repo validation unless the test explicitly checks pi runtime secret loading",
-    "- ✅ Merge through GitHub with `gh pr merge --merge`; avoid local checkout side effects when another worktree owns the base branch",
+    `- ✅ Merge through GitHub with \`gh pr merge ${mergeFlag}\`; avoid local checkout side effects when another worktree owns the base branch`,
+    "- ✅ **Execution & Budget Discipline:** Run targeted package/file tests first instead of looping full-repo test suites; do not re-run the same failing command more than twice without changing code or narrowing scope",
+    "- ✅ **Always call `mg_complete`:** Report structured completion well before hitting time/tool budgets — if blocked by branch protection, missing secrets, or unresolvable external gates, call `mg_complete` with `status: \"failure\"` and a concise blocker summary instead of looping until timeout",
     "- ✅ Respond to review comments on GitHub when appropriate",
     "- ✅ If blocked, clearly document the issue and what's needed",
     "- ✅ Open a separate remediation PR only when there is concrete signal and project-doc grounding",

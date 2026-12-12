@@ -86,7 +86,12 @@ import {
   classifyPrFailureState,
   normalizePrProcessingInput,
 } from "./pr_processor_model";
-import { buildIssuePrompt, buildPrPrompt } from "./pr_prompt";
+import {
+  buildIssuePrompt,
+  buildPrPrompt,
+  resolveMergeStrategy,
+  type RepoMergeStrategy,
+} from "./pr_prompt";
 import { reviewGateStatusesFromContext } from "./review_gate_status";
 import {
   REMEDIATION_MODE_LABELS,
@@ -1329,6 +1334,34 @@ export function getOpenIssues(): Record<string, unknown>[] {
 
 // --- Git helpers ------------------------------------------------------------
 
+let cachedMergeStrategy: RepoMergeStrategy | null = null;
+
+/** Detect repository-allowed GitHub merge strategy (--merge, --squash, or --rebase). */
+export function detectRepoMergeStrategy(): RepoMergeStrategy {
+  if (cachedMergeStrategy) return cachedMergeStrategy;
+  const [returncode, stdout] = runCommand(
+    ["gh", "repo", "view", "--json", "mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed"],
+    undefined,
+    20,
+  );
+  if (returncode === 0 && stdout.trim()) {
+    try {
+      const parsed = JSON.parse(stdout) as {
+        mergeCommitAllowed?: boolean;
+        squashMergeAllowed?: boolean;
+        rebaseMergeAllowed?: boolean;
+      };
+      cachedMergeStrategy = resolveMergeStrategy(parsed);
+      logJson("repo_merge_strategy", { strategy: cachedMergeStrategy, ...parsed });
+      return cachedMergeStrategy;
+    } catch {
+      // fall through to default
+    }
+  }
+  cachedMergeStrategy = "merge";
+  return cachedMergeStrategy;
+}
+
 /** Detect the default branch of the repository. */
 export function detectDefaultBranch(): string {
   let [returncode, stdout, _stderr] = runCommand(
@@ -2071,6 +2104,7 @@ export async function processPr(
     return false;
   }
 
+  prContextDict["merge_strategy"] = detectRepoMergeStrategy();
   const prompt = buildPrPrompt(prDetails, prContextDict, guidelines, commitExamples, mergeRules);
   recordPromptRendered("pr_landing", prompt, {
     "merge_god.pr_number": prNumber,

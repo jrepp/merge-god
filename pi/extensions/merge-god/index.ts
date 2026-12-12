@@ -217,11 +217,29 @@ export function registerMergeGodPiExtension(
     };
   };
 
+  let completionReported = false;
+  let lastAssistantSummary = "";
+
+  const extractAssistantText = (message: Record<string, unknown>): string => {
+    const content = message["content"];
+    if (typeof content === "string") return content.trim();
+    if (Array.isArray(content)) {
+      return content
+        .map((part) => (part && typeof part === "object" && typeof (part as Record<string, unknown>)["text"] === "string" ? String((part as Record<string, unknown>)["text"]) : ""))
+        .filter(Boolean)
+        .join("\n")
+        .trim();
+    }
+    return "";
+  };
+
   if (supportsRuntimeTooling) {
     runtimePi.on!("agent_start", async () => {
       const started = now();
       agentStartedAt = started.toISOString();
       agentStartedMs = started.getTime();
+      completionReported = false;
+      lastAssistantSummary = "";
       runtimeModel = null;
       runtimeTurnCount = 0;
       runtimeToolCallCount = 0;
@@ -243,7 +261,12 @@ export function registerMergeGodPiExtension(
       });
     });
     runtimePi.on!("message_end", async (event) => {
-      const telemetry = messageTelemetry(event?.message);
+      const msg = event?.message;
+      if (msg && typeof msg === "object" && msg["role"] === "assistant") {
+        const text = extractAssistantText(msg as Record<string, unknown>);
+        if (text) lastAssistantSummary = text.slice(0, 400);
+      }
+      const telemetry = messageTelemetry(msg);
       if (!telemetry) return;
       runtimeUsage.input_tokens += Number(telemetry["input_tokens"] ?? 0);
       runtimeUsage.output_tokens += Number(telemetry["output_tokens"] ?? 0);
@@ -261,6 +284,18 @@ export function registerMergeGodPiExtension(
       const completed = now();
       const automatic = exactRuntimeTelemetry();
       const usage = automatic?.["usage"] as Record<string, unknown> | undefined;
+      if (!completionReported && lastAssistantSummary.length > 0 && runtimeToolFailureCount === 0) {
+        completionReported = true;
+        const looksBlocked = /\b(blocked|cannot merge|unable to merge|failed to|unresolvable)\b/i.test(lastAssistantSummary);
+        await executeInteraction(
+          PI_TOOL_NAMES.complete,
+          mergeRuntimeTelemetry({
+            status: looksBlocked ? "failure" : "success",
+            summary: lastAssistantSummary,
+            auto_finalized: true,
+          }),
+        );
+      }
       await reportTrajectoryEvent("pi.agent.completed", {
         status: "completed",
         started_at: agentStartedAt ?? completed.toISOString(),
@@ -739,6 +774,7 @@ export function registerMergeGodPiExtension(
       additionalProperties: false,
     } as any,
     async execute(_toolCallId, params) {
+      completionReported = true;
       return executeInteraction(PI_TOOL_NAMES.complete, mergeRuntimeTelemetry(params));
     },
   } as any);
