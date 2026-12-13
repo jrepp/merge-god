@@ -37,6 +37,7 @@ export interface CommandExecutionResult {
 
 export interface CommandExecutionOptions {
   cwd?: string;
+  env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
   maxBuffer?: number;
   input?: string;
@@ -163,6 +164,8 @@ const execaProcessExecutor: ProcessExecutor = {
   async run(command, args, options) {
     const result = await execa(command, args, {
       cwd: options.cwd,
+      env: options.env,
+      extendEnv: options.env === undefined,
       timeout: options.timeoutMs,
       maxBuffer: options.maxBuffer,
       input: options.input,
@@ -175,6 +178,8 @@ const execaProcessExecutor: ProcessExecutor = {
   runSync(command, args, options) {
     const result = execaSync(command, args, {
       cwd: options.cwd,
+      env: options.env,
+      extendEnv: options.env === undefined,
       timeout: options.timeoutMs,
       maxBuffer: options.maxBuffer,
       input: options.input,

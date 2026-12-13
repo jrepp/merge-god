@@ -11,9 +11,6 @@
     "packages/github-sync/src/store.ts",
     "agent_metrics.ts",
     "merge-god.ts",
-    "merge_god/validate.ts",
-    "merge_god/run_agent.ts",
-    "run_agent_from_db.ts",
     "pr_workflow_cli.ts"
   ],
   "module": "node:sqlite",
