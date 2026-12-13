@@ -85,7 +85,17 @@ export interface DeployCheckResult {
   skippedReason: string | null;
 }
 
-export function checkAndPullUpdates(opts: AutoDeployOptions): DeployCheckResult {
+export function getHeadSha(opts: Pick<AutoDeployOptions, "repoRoot" | "dryRun">): string | null {
+  const policy = new ExecutionPolicy({ dryRun: opts.dryRun });
+  const res = policy.runCommandSync("git", ["rev-parse", "HEAD"], { cwd: opts.repoRoot, timeoutMs: 15_000 });
+  if (res.status !== 0) return null;
+  return res.stdout.trim() || null;
+}
+
+export function checkAndPullUpdates(
+  opts: AutoDeployOptions,
+  deployedSha: string | null = null,
+): DeployCheckResult {
   const policy = new ExecutionPolicy({ dryRun: opts.dryRun });
   const run = (cmd: string, args: string[], timeoutMs = 60_000) =>
     policy.runCommandSync(cmd, args, { cwd: opts.repoRoot, timeoutMs });
@@ -126,11 +136,18 @@ export function checkAndPullUpdates(opts: AutoDeployOptions): DeployCheckResult 
 
   const localSha = run("git", ["rev-parse", "HEAD"], 15_000).stdout.trim();
   const remoteSha = run("git", ["rev-parse", `${opts.remote}/${opts.branch}`], 15_000).stdout.trim();
-  if (!localSha || !remoteSha || localSha === remoteSha) {
+  if (!localSha || !remoteSha) {
     return { updated: false, rebuiltUi: false, fromSha: localSha || null, toSha: remoteSha || null, skippedReason: null };
   }
 
-  const diffRes = run("git", ["diff", "--name-only", `${localSha}..${remoteSha}`], 15_000);
+  const needsPull = localSha !== remoteSha;
+  const externallyAdvanced = !needsPull && deployedSha !== null && deployedSha !== localSha;
+  if (!needsPull && !externallyAdvanced) {
+    return { updated: false, rebuiltUi: false, fromSha: localSha, toSha: remoteSha, skippedReason: null };
+  }
+
+  const diffBase = deployedSha ?? localSha;
+  const diffRes = run("git", ["diff", "--name-only", `${diffBase}..${remoteSha}`], 15_000);
   const changedFiles = diffRes.stdout
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -140,21 +157,23 @@ export function checkAndPullUpdates(opts: AutoDeployOptions): DeployCheckResult 
     return {
       updated: true,
       rebuiltUi: shouldRebuildDashboardUi(changedFiles, opts.repoRoot),
-      fromSha: localSha,
+      fromSha: diffBase,
       toSha: remoteSha,
       skippedReason: "dry_run",
     };
   }
 
-  const pullRes = run("git", ["pull", "--ff-only", opts.remote, opts.branch], 60_000);
-  if (pullRes.status !== 0) {
-    return {
-      updated: false,
-      rebuiltUi: false,
-      fromSha: localSha,
-      toSha: remoteSha,
-      skippedReason: `git pull --ff-only failed: ${(pullRes.stderr || pullRes.stdout).trim().slice(0, 120)}`,
-    };
+  if (needsPull) {
+    const pullRes = run("git", ["pull", "--ff-only", opts.remote, opts.branch], 60_000);
+    if (pullRes.status !== 0) {
+      return {
+        updated: false,
+        rebuiltUi: false,
+        fromSha: localSha,
+        toSha: remoteSha,
+        skippedReason: `git pull --ff-only failed: ${(pullRes.stderr || pullRes.stdout).trim().slice(0, 120)}`,
+      };
+    }
   }
 
   let rebuiltUi = false;
@@ -166,7 +185,7 @@ export function checkAndPullUpdates(opts: AutoDeployOptions): DeployCheckResult 
     }
   }
 
-  return { updated: true, rebuiltUi, fromSha: localSha, toSha: remoteSha, skippedReason: null };
+  return { updated: true, rebuiltUi, fromSha: diffBase, toSha: remoteSha, skippedReason: null };
 }
 
 async function stopChildGracefully(child: ChildProcess | null, graceMs = 8000): Promise<void> {
@@ -207,11 +226,15 @@ async function runSupervisor(opts: AutoDeployOptions): Promise<void> {
   let shuttingDown = false;
   let restarting = false;
   let child: ChildProcess | null = null;
+  let deployedSha: string | null = null;
 
   const spawnDashboard = (): void => {
+    deployedSha = getHeadSha(opts);
     const args = ["--import", "tsx", path.join(opts.repoRoot, "dashboard.ts"), opts.configPath, "--workers", String(opts.workers)];
     if (opts.port !== null) args.push("--port", String(opts.port));
-    console.log(`[auto-deploy] Starting dashboard worker (workers=${opts.workers}, config=${opts.configPath})`);
+    console.log(
+      `[auto-deploy] Starting dashboard worker (workers=${opts.workers}, config=${opts.configPath}, sha=${deployedSha?.slice(0, 7) ?? "unknown"})`,
+    );
     child = spawn(process.execPath, args, {
       cwd: opts.repoRoot,
       stdio: "inherit",
@@ -245,7 +268,7 @@ async function runSupervisor(opts: AutoDeployOptions): Promise<void> {
 
   setInterval(() => {
     if (shuttingDown || restarting) return;
-    const result = checkAndPullUpdates(opts);
+    const result = checkAndPullUpdates(opts, deployedSha);
     if (!result.updated || opts.dryRun) return;
     console.log(
       `[auto-deploy] New commit on ${opts.remote}/${opts.branch}: ${result.fromSha?.slice(0, 7)}..${result.toSha?.slice(0, 7)} (rebuiltUi=${result.rebuiltUi}). Restarting worker...`,

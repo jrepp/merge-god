@@ -70,6 +70,9 @@ dist/
 
 # Database files
 *.db
+*.db-wal
+*.db-shm
+*.db-journal
 
 # Documentation build
 docs/_build/
