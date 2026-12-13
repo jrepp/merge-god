@@ -38,12 +38,15 @@ import {
   type AgentObservationSnapshot,
   type AgentTelemetrySnapshot,
   type DashboardSnapshot,
+  type ModelProviderMetricSnapshot,
   type NotificationSnapshot,
   type PendingConfirmationSnapshot,
   type PrQueueSnapshot,
   type ProcessingPrSnapshot,
   type RepoSnapshot,
   type RepoStatsSnapshot,
+  type WorkerPoolSnapshot,
+  type WorkerProfileSnapshot,
   type WorkflowStateSnapshotDto,
 } from "./dashboard_projections";
 import { prQueueInfoFromPullRequest, prQueueInfoFromRecord, type PrQueueDisplayInfo } from "./pr_queue_display_model";
@@ -253,6 +256,49 @@ export class LogWriter {
       this.fd = null;
     }
   }
+}
+
+export function parseWorkerProfiles(raw: unknown): WorkerProfileSnapshot[] {
+  if (!Array.isArray(raw)) return [];
+  const out: WorkerProfileSnapshot[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const provider = typeof rec["provider"] === "string" ? rec["provider"].trim() : "";
+    const model = typeof rec["model"] === "string" ? rec["model"].trim() : "";
+    if (!provider || !model) continue;
+    const name = typeof rec["name"] === "string" && rec["name"].trim()
+      ? rec["name"].trim()
+      : `${provider}/${model}`;
+    out.push({ name, provider, model });
+  }
+  return out;
+}
+
+export function workerProfileKey(profile: { provider: string; model: string }): string {
+  return `${profile.provider}/${profile.model}`;
+}
+
+export function resolveWorkerProfileWithFailover(
+  slotIndex: number,
+  profiles: readonly WorkerProfileSnapshot[],
+  failedKeys: ReadonlySet<string>,
+): { profile: WorkerProfileSnapshot | null; failedOver: boolean } {
+  if (profiles.length === 0) return { profile: null, failedOver: false };
+  const primaryIdx = ((slotIndex % profiles.length) + profiles.length) % profiles.length;
+  const primary = profiles[primaryIdx]!;
+  if (!failedKeys.has(workerProfileKey(primary))) {
+    return { profile: primary, failedOver: false };
+  }
+  for (let offset = 1; offset < profiles.length; offset++) {
+    const candidate = profiles[(primaryIdx + offset) % profiles.length]!;
+    if (!failedKeys.has(workerProfileKey(candidate))) {
+      return { profile: candidate, failedOver: true };
+    }
+  }
+  // All profiles have failed at least once: rotate to the next profile to avoid sticking.
+  const rotated = profiles[(primaryIdx + 1) % profiles.length]!;
+  return { profile: rotated, failedOver: profiles.length > 1 };
 }
 
 export interface RepoMonitorChangeEvent {
@@ -635,8 +681,8 @@ export class RepoMonitor {
     }
   }
 
-  private childEnv(): NodeJS.ProcessEnv {
-    const env: NodeJS.ProcessEnv = { ...process.env, MERGE_GOD_REPO_NAME: this.name };
+  private childEnv(extraEnv?: Record<string, string>): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = { ...process.env, MERGE_GOD_REPO_NAME: this.name, ...extraEnv };
     if (this.skills.length > 0) {
       env["MERGE_GOD_SKILLS"] = JSON.stringify(this.skills);
     }
@@ -730,7 +776,7 @@ export class RepoMonitor {
   }
 
   /** Run a single bounded pr-loop pass (used by internal worker-pool mode). */
-  runBoundedPass(): Promise<number> {
+  runBoundedPass(extraEnv?: Record<string, string>): Promise<number> {
     if (!this.enabled) {
       this.status = "disabled";
       return Promise.resolve(0);
@@ -749,7 +795,7 @@ export class RepoMonitor {
 
       const child = spawn(process.execPath, args, {
         stdio: ["pipe", "pipe", "pipe"],
-        env: this.childEnv(),
+        env: this.childEnv(extraEnv),
       });
       this.process = child;
       child.stdout?.setEncoding("utf8");
@@ -1538,8 +1584,19 @@ export class DashboardController {
   private running = false;
   private targetWorkers = 0;
   private activeWorkerLoops = 0;
+  private nextWorkerSlot = 0;
   private dispatchCursor = 0;
   private readonly inFlightRepos = new Set<string>();
+  private workerProfiles: WorkerProfileSnapshot[] = [];
+  private readonly failedProfilesByRepo = new Map<string, Set<string>>();
+  private readonly inMemoryModelAttempts: Array<{
+    provider: string;
+    model: string;
+    success: boolean;
+    duration_ms: number;
+    error_message: string | null;
+    created_at: string;
+  }> = [];
   private recentNotifications: NotificationSnapshot[] = [];
   private workflowPollHandle: ReturnType<typeof setInterval> | null = null;
   private notifyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1634,6 +1691,12 @@ export class DashboardController {
     }
 
     const doormatConfig = asRecord(cfg["doormat"]);
+    this.workerProfiles = parseWorkerProfiles(cfg["worker_profiles"]);
+    if (this.workerProfiles.length > 0) {
+      this.logWriter?.log(
+        `Loaded ${this.workerProfiles.length} worker profile(s): ${this.workerProfiles.map(workerProfileKey).join(", ")}`,
+      );
+    }
     const defaultSkills = asArray(cfg["skills"])
       .map((s) => toStr(s).trim())
       .filter(Boolean);
@@ -1742,18 +1805,80 @@ export class DashboardController {
     return items.slice(0, limit);
   }
 
-  getWorkerPoolStatus(): { target_workers: number; active_workers: number; max_workers: number } {
+  getWorkerPoolStatus(): WorkerPoolSnapshot {
     const enabledCount = this.monitors.filter((m) => m.enabled).length;
     const maxWorkers = Math.max(16, enabledCount);
     return {
       target_workers: this.targetWorkers,
       active_workers: this.activeWorkerLoops,
       max_workers: maxWorkers,
+      profiles: this.workerProfiles,
+      metrics: this.getModelProviderMetrics(),
     };
   }
 
+  getModelProviderMetrics(): ModelProviderMetricSnapshot[] {
+    if (this.db) {
+      try {
+        return this.db.appStore.listModelProviderMetrics();
+      } catch {
+        // fall through to in-memory summary
+      }
+    }
+    const grouped = new Map<string, {
+      provider: string;
+      model: string;
+      runs: number;
+      successes: number;
+      failures: number;
+      totalDurationMs: number;
+      lastSuccessAt: string | null;
+      lastFailureAt: string | null;
+      lastError: string | null;
+    }>();
+    for (const a of this.inMemoryModelAttempts) {
+      const key = `${a.provider}/${a.model}`;
+      const g = grouped.get(key) ?? {
+        provider: a.provider,
+        model: a.model,
+        runs: 0,
+        successes: 0,
+        failures: 0,
+        totalDurationMs: 0,
+        lastSuccessAt: null,
+        lastFailureAt: null,
+        lastError: null,
+      };
+      g.runs += 1;
+      g.totalDurationMs += a.duration_ms;
+      if (a.success) {
+        g.successes += 1;
+        g.lastSuccessAt = a.created_at;
+      } else {
+        g.failures += 1;
+        g.lastFailureAt = a.created_at;
+        if (a.error_message) g.lastError = a.error_message;
+      }
+      grouped.set(key, g);
+    }
+    return [...grouped.values()]
+      .sort((a, b) => b.runs - a.runs)
+      .map((g) => ({
+        provider: g.provider,
+        model: g.model,
+        runs: g.runs,
+        successes: g.successes,
+        failures: g.failures,
+        success_rate: g.runs > 0 ? Math.round((g.successes / g.runs) * 1000) / 10 : 0,
+        avg_duration_ms: g.runs > 0 ? Math.round(g.totalDurationMs / g.runs) : 0,
+        last_success_at: g.lastSuccessAt,
+        last_failure_at: g.lastFailureAt,
+        last_error: g.lastError,
+      }));
+  }
+
   /** Dynamically scale the concurrent worker pool live without restarting the dashboard. */
-  setWorkerCount(requested: number): { target_workers: number; active_workers: number; max_workers: number } {
+  setWorkerCount(requested: number): WorkerPoolSnapshot {
     const enabledCount = this.monitors.filter((m) => m.enabled).length;
     const maxWorkers = Math.max(16, enabledCount);
     const clamped = Math.max(0, Math.min(maxWorkers, Math.floor(requested)));
@@ -1798,8 +1923,9 @@ export class DashboardController {
 
   private ensureWorkerLoops(): void {
     while (this.running && this.activeWorkerLoops < this.targetWorkers) {
+      const slotIndex = this.nextWorkerSlot++;
       this.activeWorkerLoops += 1;
-      void this.runDynamicWorker();
+      void this.runDynamicWorker(slotIndex);
     }
   }
 
@@ -1817,7 +1943,59 @@ export class DashboardController {
     return null;
   }
 
-  private async runDynamicWorker(): Promise<void> {
+  private recordModelPassOutcome(
+    repoName: string,
+    prNumber: number | null,
+    profile: WorkerProfileSnapshot | null,
+    success: boolean,
+    durationMs: number,
+    errorMessage: string | null,
+  ): void {
+    const provider = profile?.provider ?? (process.env["PI_PROVIDER"]?.trim() || "default");
+    const model = profile?.model ?? (process.env["PI_MODEL"]?.trim() || "default");
+    const createdAt = nowIso();
+
+    if (profile) {
+      if (success) {
+        this.failedProfilesByRepo.delete(repoName);
+      } else {
+        const failed = this.failedProfilesByRepo.get(repoName) ?? new Set<string>();
+        failed.add(workerProfileKey(profile));
+        this.failedProfilesByRepo.set(repoName, failed);
+      }
+    }
+
+    this.inMemoryModelAttempts.push({
+      provider,
+      model,
+      success,
+      duration_ms: durationMs,
+      error_message: errorMessage,
+      created_at: createdAt,
+    });
+    if (this.inMemoryModelAttempts.length > 500) {
+      this.inMemoryModelAttempts.splice(0, this.inMemoryModelAttempts.length - 500);
+    }
+
+    if (this.db) {
+      try {
+        this.db.appStore.recordModelAttempt({
+          repo_name: repoName,
+          pr_number: prNumber,
+          provider,
+          model,
+          success,
+          duration_ms: durationMs,
+          error_message: errorMessage,
+          created_at: createdAt,
+        });
+      } catch {
+        // ignore metric persistence error
+      }
+    }
+  }
+
+  private async runDynamicWorker(slotIndex: number): Promise<void> {
     try {
       while (this.running && this.activeWorkerLoops <= this.targetWorkers) {
         const monitor = this.pickNextAvailableMonitor();
@@ -1825,9 +2003,37 @@ export class DashboardController {
           await new Promise((r) => setTimeout(r, Math.max(1000, this.passDelaySeconds * 1000)));
           continue;
         }
+        const failedSet = this.failedProfilesByRepo.get(monitor.name) ?? new Set<string>();
+        const { profile, failedOver } = resolveWorkerProfileWithFailover(slotIndex, this.workerProfiles, failedSet);
+        const extraEnv: Record<string, string> | undefined = profile
+          ? { PI_PROVIDER: profile.provider, PI_MODEL: profile.model }
+          : undefined;
+        if (profile && failedOver) {
+          this.logWriter?.log(
+            `Worker #${slotIndex + 1} failing over ${monitor.name} to ${workerProfileKey(profile)} (avoiding failed: ${[...failedSet].join(", ")})`,
+          );
+        }
+
+        const prevFailures = monitor.stats.failures;
+        const prevProcessed = monitor.stats.prs_processed;
+        const startedAt = Date.now();
         this.inFlightRepos.add(monitor.name);
         try {
-          await monitor.runBoundedPass();
+          const exitCode = await monitor.runBoundedPass(extraEnv);
+          const durationMs = Date.now() - startedAt;
+          const hadPrActivity = monitor.stats.prs_processed > prevProcessed || exitCode !== 0 || monitor.stats.failures > prevFailures;
+          if (hadPrActivity) {
+            const success = exitCode === 0 && monitor.stats.failures === prevFailures;
+            const prNum = typeof monitor.current_pr === "number" ? monitor.current_pr : null;
+            this.recordModelPassOutcome(
+              monitor.name,
+              prNum,
+              profile,
+              success,
+              durationMs,
+              success ? null : (monitor.status.startsWith("error") ? monitor.status : `exit code ${exitCode}`),
+            );
+          }
         } finally {
           this.inFlightRepos.delete(monitor.name);
         }
