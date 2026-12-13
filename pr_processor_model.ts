@@ -287,10 +287,12 @@ export function classifyPrAgentResult(
   result: PrAgentResultLike,
   prDetailsAfterCompletion?: unknown,
   failedCheckNames: readonly string[] = [],
+  mode: "for-landing" | "for-review" = "for-landing",
 ): PrAgentResultDecision {
   const status = prAgentResultStatus(result.result);
   const agentSucceeded = result.returncode === 0 && status === "success";
-  const mergeVerification = prDetailsAfterCompletion === undefined
+  const requiresMergedState = mode === "for-landing";
+  const mergeVerification = !requiresMergedState || prDetailsAfterCompletion === undefined
     ? null
     : verifyPrMergeCompletion(prDetailsAfterCompletion);
   const success = agentSucceeded && (mergeVerification?.merged ?? true);

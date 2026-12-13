@@ -138,6 +138,45 @@ function mergeStrategyFromContext(prContext: Record<string, unknown>): RepoMerge
 }
 
 /** Build a comprehensive prompt for pi to process the PR with full context. */
+export interface ResumeCheckpointLike {
+  attempt_number: number;
+  head_sha: string | null;
+  provider: string | null;
+  model: string | null;
+  failure_reason: string;
+  tool_calls_used: number;
+  summary_so_far: string | null;
+  updated_at: string;
+}
+
+/**
+ * Format a compact resume brief from a prior failed/interrupted attempt so the
+ * next worker continues from existing progress instead of restarting discovery.
+ */
+export function formatResumeCheckpointSection(checkpoint: ResumeCheckpointLike): string {
+  const lines = [
+    "",
+    "---",
+    "",
+    `## Resume Context (Prior Attempt #${checkpoint.attempt_number})`,
+    "",
+    `- **Previous outcome:** ${checkpoint.failure_reason}`,
+    checkpoint.provider || checkpoint.model
+      ? `- **Previous model:** ${checkpoint.provider ?? "default"}/${checkpoint.model ?? "default"}`
+      : "",
+    checkpoint.tool_calls_used > 0 ? `- **Tool calls spent:** ${checkpoint.tool_calls_used}` : "",
+    checkpoint.head_sha ? `- **Last observed HEAD SHA:** \`${checkpoint.head_sha}\`` : "",
+    checkpoint.summary_so_far ? `- **Notes from prior attempt:** ${checkpoint.summary_so_far}` : "",
+    "",
+    "**Resume rules:**",
+    "1. Do NOT repeat broad repository exploration from scratch; inspect `git log -n 3` and `git status` first to build on prior commits.",
+    "2. Focus immediately on the remaining blocker/failure listed above using scoped verification commands.",
+    "3. Reserve time to push incremental fixes and call `mg_complete` before hitting the time or tool-call budget.",
+    "",
+  ];
+  return lines.filter((l, idx) => l !== "" || idx === 0 || idx === 2 || idx === 4 || idx === lines.length - 1).join("\n");
+}
+
 export function buildPrPrompt(
   prDetails: Record<string, unknown>,
   prContext: Record<string, unknown>,
