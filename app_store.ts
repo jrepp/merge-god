@@ -146,9 +146,19 @@ export class AppStore {
   constructor(dbPath: string) {
     this.dbPath = dbPath;
     this.db = new DatabaseSync(dbPath);
+    const inMemory = dbPath.trim() === ":memory:" || dbPath.includes("mode=memory");
+    // Apply busy_timeout first so subsequent WAL/schema PRAGMAs wait instead of failing immediately.
+    this.db.exec("PRAGMA busy_timeout = 10000;");
     // node:sqlite defaults to foreign_keys=ON; match the original semantics
     // (the schema references columns that lack a UNIQUE constraint).
     this.db.exec("PRAGMA foreign_keys = OFF;");
+    if (!inMemory) {
+      this.db.exec("PRAGMA journal_mode = WAL;");
+    }
+    this.db.exec("PRAGMA synchronous = NORMAL;");
+    this.db.exec("PRAGMA cache_size = -64000;");
+    this.db.exec("PRAGMA temp_store = MEMORY;");
+    this.db.exec("PRAGMA wal_autocheckpoint = 1000;");
     this.initialize();
   }
 
@@ -159,6 +169,13 @@ export class AppStore {
 
   /** Create database schema (tables + indexes) if it doesn't exist. */
   private initialize(): void {
+    // Fast read-only check so short-lived worker subprocesses avoid taking a schema write lock.
+    const existing = this.db.prepare(
+      "SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name IN ('processing_history', 'notifications', 'model_attempts', 'trajectory_events')",
+    ).get() as { cnt?: number } | undefined;
+    if ((existing?.cnt ?? 0) === 4) {
+      return;
+    }
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS processing_history (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1112,7 +1129,7 @@ export class AppStore {
     const now = nowIso();
 
     try {
-      this.db.exec("BEGIN");
+      this.db.exec("BEGIN IMMEDIATE");
       this.db
         .prepare(
           `
@@ -1301,7 +1318,7 @@ export class AppStore {
     }));
 
     try {
-      this.db.exec("BEGIN");
+      this.db.exec("BEGIN IMMEDIATE");
       this.db
         .prepare(
           `
@@ -1494,7 +1511,7 @@ export class AppStore {
   ): EmbarkCohortApprovalResult {
     const now = nowIso();
     try {
-      this.db.exec("BEGIN");
+      this.db.exec("BEGIN IMMEDIATE");
       const workset = this.db
         .prepare("SELECT workset_id, approval_state FROM worksets WHERE run_id = ? AND kind = 'embark_cohort'")
         .get(runId) as { workset_id: string; approval_state: string } | undefined;
@@ -1538,7 +1555,7 @@ export class AppStore {
     const now = nowIso();
     const continuationActivityId = randomUUID();
     try {
-      this.db.exec("BEGIN");
+      this.db.exec("BEGIN IMMEDIATE");
       const workset = this.db
         .prepare("SELECT workset_id, approval_state FROM worksets WHERE run_id = ? AND kind = 'embark_cohort'")
         .get(input.run_id) as { workset_id: string; approval_state: string } | undefined;
@@ -1681,7 +1698,7 @@ export class AppStore {
   claimNextActivity(runId: string): ActivityClaim | null {
     const now = nowIso();
     try {
-      this.db.exec("BEGIN");
+      this.db.exec("BEGIN IMMEDIATE");
       const row = this.db
         .prepare(
           `
@@ -1762,7 +1779,7 @@ export class AppStore {
     const activitySessionId = randomUUID();
     const now = nowIso();
     try {
-      this.db.exec("BEGIN");
+      this.db.exec("BEGIN IMMEDIATE");
       this.db
         .prepare("UPDATE activities SET status = 'running', updated_at = ? WHERE activity_id = ? AND status = 'claimed'")
         .run(now, ids.activity_id);
@@ -1809,7 +1826,7 @@ export class AppStore {
     const activityStatus = success ? "succeeded" : "failed";
 
     try {
-      this.db.exec("BEGIN");
+      this.db.exec("BEGIN IMMEDIATE");
       if (ids.activity_session_id) {
         this.db
           .prepare("UPDATE activity_sessions SET status = ?, completed_at = ?, metadata = ? WHERE activity_session_id = ?")
@@ -1894,7 +1911,7 @@ export class AppStore {
   proposeNextAction(ids: CompatibilityTrajectoryIds, input: ProposedNextActionInput): void {
     const now = nowIso();
     try {
-      this.db.exec("BEGIN");
+      this.db.exec("BEGIN IMMEDIATE");
       if (ids.work_item_id) {
         this.db
           .prepare(
@@ -1949,7 +1966,7 @@ export class AppStore {
     const now = nowIso();
     const activityId = randomUUID();
     try {
-      this.db.exec("BEGIN");
+      this.db.exec("BEGIN IMMEDIATE");
       this.db
         .prepare(
           `
@@ -2050,7 +2067,7 @@ export class AppStore {
     const activitySessionId = randomUUID();
     const priorSessionId = ids.activity_session_id;
     try {
-      this.db.exec("BEGIN");
+      this.db.exec("BEGIN IMMEDIATE");
       this.db.prepare(
         `UPDATE activity_sessions
          SET status = 'interrupted', completed_at = ?, metadata = ?
@@ -2162,7 +2179,7 @@ export class AppStore {
     });
 
     try {
-      this.db.exec("BEGIN");
+      this.db.exec("BEGIN IMMEDIATE");
       this.db
         .prepare(
           `
@@ -2374,7 +2391,7 @@ export class AppStore {
     }
 
     try {
-      this.db.exec("BEGIN");
+      this.db.exec("BEGIN IMMEDIATE");
       if (!success) {
         this.db
           .prepare(
