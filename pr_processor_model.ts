@@ -206,12 +206,12 @@ function prAgentResultNeeds(result: unknown): string[] {
     .filter((item) => item.length > 0);
 }
 
-function extractBudgetTerminationReason(stderr: string): string | null {
-  if (!stderr) return null;
-  const lines = stderr.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+export function extractBudgetTerminationReason(text: string): string | null {
+  if (!text) return null;
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]!;
-    if (/^pi (?:tool-call budget exceeded|process timed out)/i.test(line)) {
+    if (/^pi (?:tool-call budget exceeded|process timed out|watchdog:)/i.test(line)) {
       return line;
     }
   }

@@ -329,6 +329,15 @@ describe("PR processor model", () => {
       "pi process timed out after 900s budget",
     );
     assert.equal(
+      piAgentFailureReason(
+        143,
+        null,
+        "earlier line\npi watchdog: process appeared hung (no activity for 300s); max restarts reached\n",
+        "",
+      ),
+      "pi watchdog: process appeared hung (no activity for 300s); max restarts reached",
+    );
+    assert.equal(
       piAgentFailureReason(0, null, "", ""),
       "pi agent exited without reporting mg_complete result",
     );

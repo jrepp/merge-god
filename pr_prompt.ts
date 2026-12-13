@@ -481,6 +481,7 @@ export function buildPrPrompt(
     "- ✅ Test thoroughly before pushing; unset ambient `ZAI_API_KEY` for general repo validation unless the test explicitly checks pi runtime secret loading",
     `- ✅ Merge through GitHub with \`gh pr merge ${mergeFlag}\`; avoid local checkout side effects when another worktree owns the base branch`,
     "- ✅ **Execution & Budget Discipline:** Run targeted package/file tests first instead of looping full-repo test suites; do not re-run the same failing command more than twice without changing code or narrowing scope",
+    "- ❌ **Avoid silent blocking CI waits:** Do not run unbounded `gh pr checks --watch` loops (silent waits trigger the stall watchdog); poll `gh pr checks` briefly with short bounded intervals, or in `for-review` mode push verified fixes and call `mg_complete` without waiting for slow CI matrices",
     "- ✅ **Always call `mg_complete`:** Report structured completion well before hitting time/tool budgets — if blocked by branch protection, missing secrets, or unresolvable external gates, call `mg_complete` with `status: \"failure\"` and a concise blocker summary instead of looping until timeout",
     "- ✅ Respond to review comments on GitHub when appropriate",
     "- ✅ If blocked, clearly document the issue and what's needed",
