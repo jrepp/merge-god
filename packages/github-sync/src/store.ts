@@ -133,7 +133,16 @@ export class SyncStore {
   constructor(dbPath: string) {
     this.dbPath = dbPath;
     this.db = new DatabaseSync(dbPath);
+    const inMemory = dbPath.trim() === ":memory:" || dbPath.includes("mode=memory");
+    this.db.exec("PRAGMA busy_timeout = 10000;");
     this.db.exec("PRAGMA foreign_keys = OFF;");
+    if (!inMemory) {
+      this.db.exec("PRAGMA journal_mode = WAL;");
+    }
+    this.db.exec("PRAGMA synchronous = NORMAL;");
+    this.db.exec("PRAGMA cache_size = -64000;");
+    this.db.exec("PRAGMA temp_store = MEMORY;");
+    this.db.exec("PRAGMA wal_autocheckpoint = 1000;");
   }
 
   // ------------------------------------------------------------------
@@ -150,6 +159,17 @@ export class SyncStore {
   async initialize(): Promise<void> {
     if (this.initialized) return;
     try {
+      const metaExists = this.db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_meta'")
+        .get();
+      if (metaExists) {
+        const currentVersion = this.readSchemaVersion();
+        if (currentVersion === SCHEMA_VERSION) {
+          this.initialized = true;
+          return;
+        }
+      }
+
       this.db.exec(`
         CREATE TABLE IF NOT EXISTS schema_meta (
             key TEXT PRIMARY KEY,

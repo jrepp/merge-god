@@ -629,4 +629,41 @@ describe("AppStore", () => {
     assert.equal(latest!.run.status, "executing");
     assert.equal(latest!.work_items[0]!["number"], 12);
   });
+
+  test("file-backed AppStore and SyncStore enable WAL mode and busy_timeout for multi-worker concurrency", async () => {
+    const conn = new DatabaseSync(dbPath);
+    try {
+      const journal = conn.prepare("PRAGMA journal_mode;").get() as { journal_mode?: string };
+      assert.equal(String(journal.journal_mode ?? "").toLowerCase(), "wal");
+    } finally {
+      conn.close();
+    }
+
+    // Second concurrent handles on the same SQLite file should open & write cleanly without SQLITE_BUSY.
+    const secondApp = new AppStore(dbPath);
+    const secondSync = new SyncStore(dbPath);
+    try {
+      await secondSync.initialize();
+      secondApp.recordNotification({
+        repo_name: "test-repo",
+        title: "Concurrent write",
+        message: "Verified under WAL + busy_timeout",
+        priority: "default",
+        delivered: true,
+      });
+      secondApp.recordModelAttempt({
+        repo_name: "test-repo",
+        pr_number: 42,
+        provider: "provider-a",
+        model: "model-1",
+        success: true,
+        duration_ms: 1200,
+      });
+      assert.equal(appStore.listNotifications({ limit: 5 }).length, 1);
+      assert.equal(appStore.listModelProviderMetrics()[0]?.runs, 1);
+    } finally {
+      secondApp.close();
+      secondSync.close();
+    }
+  });
 });
