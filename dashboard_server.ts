@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 
 import type { DashboardSnapshot } from "./dashboard_projections";
 import type { DashboardController } from "./dashboard_runtime";
+import { renderDashboardPrometheusMetrics } from "./prometheus_metrics";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)));
 export const DEFAULT_UI_DIST_DIR = resolve(REPO_ROOT, "packages", "dashboard-ui", "dist");
@@ -204,6 +205,19 @@ export async function startDashboardServer(
       return;
     }
 
+    if (method === "GET" && pathname === "/metrics") {
+      const body = renderDashboardPrometheusMetrics(
+        controller.getSnapshot(),
+        controller.db?.appStore.getWriteQueueStats() ?? null,
+      );
+      res.writeHead(200, {
+        "Content-Type": "text/plain; version=0.0.4; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      res.end(body);
+      return;
+    }
+
     if (method === "GET" && pathname === "/api/healthz") {
       sendJson(res, 200, {
         ok: true,
@@ -242,6 +256,37 @@ export async function startDashboardServer(
 
     if (method === "GET" && pathname === "/api/workers") {
       sendJson(res, 200, controller.getWorkerPoolStatus());
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/workers/park") {
+      let body: Record<string, unknown> = {};
+      try {
+        body = await readJsonBody(req);
+      } catch {
+        // empty body is fine
+      }
+      const reason = typeof body["reason"] === "string" && body["reason"].trim()
+        ? body["reason"].trim()
+        : "Operator parked worker pool";
+      const cause = typeof body["cause"] === "string" && body["cause"].trim()
+        ? body["cause"].trim()
+        : "manual";
+      sendJson(res, 200, { ok: true, ...controller.parkWorkers(reason, cause) });
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/workers/unpark") {
+      let body: Record<string, unknown> = {};
+      try {
+        body = await readJsonBody(req);
+      } catch {
+        // empty body is fine
+      }
+      const workers = typeof body["workers"] === "number" && Number.isInteger(body["workers"])
+        ? body["workers"]
+        : undefined;
+      sendJson(res, 200, { ok: true, ...controller.unparkWorkers(workers) });
       return;
     }
 
