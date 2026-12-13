@@ -1,46 +1,28 @@
 ---
 title: Quickstart
-description: Get merge-god processing pull requests in under a minute.
+description: Connect your first repository and land a pull request.
 group: Getting Started
 order: 3
 ---
 
-Make sure Node.js 22+, `gh`, and `pi` are on your `PATH`. If Pi does not have a
-working default model yet, follow [Pi provider setup](./pi-provider-setup/).
+[Install merge-god](https://jrepp.github.io/merge-god/docs/installation/) and [configure Pi](https://jrepp.github.io/merge-god/docs/pi-provider-setup/)
+before your first run.
+
+## 1. Add a repository
+
+Run this in the directory where you want to keep `config.yaml`. Replace
+`/path/to/repo` with the path to a local checkout that has a GitHub remote.
 
 ```bash
-npm install --global merge-god
+merge-god init --repo /path/to/repo
 ```
 
-## 1. Initialize
-
-Create `config.yaml` in the current directory. The CLI writes the runtime file
-from the same shape documented in `config.example.yaml`:
-
-```bash
-merge-god init
-```
-
-Or seed it with known repo paths:
-
-```bash
-merge-god init --repo /Users/you/dev/my-project
-```
-
-The generated config is plain YAML:
-
-```yaml
-repos:
-  - path: /Users/you/dev/my-project
-    name: "My Project"
-    enabled: true
-```
-
-See [Configuration](./configuration/) for every option.
+Already have a config? [Add the repository](https://jrepp.github.io/merge-god/docs/configuration/#repositories)
+to the existing `repos` list.
 
 ## 2. Check your machine
 
-`doctor` verifies Node, git, `gh`, GitHub API auth, `pi`, and repo paths:
+Run `doctor` to check Node, Git, `gh`, GitHub authentication, `pi`, and repository paths.
 
 ```bash
 merge-god doctor
@@ -49,34 +31,25 @@ merge-god doctor
 It accepts existing GitHub auth from `GITHUB_TOKEN`, `GH_TOKEN`, or
 `gh auth token`. Run `gh auth login` only if no token is available.
 
-## 3. Run
-
-Run the dashboard (ideally inside `tmux` or `screen` so it persists):
+## 3. Open the dashboard
 
 ```bash
-merge-god dashboard
-# or point at a specific config:
-merge-god --config path/to/config.yaml dashboard
+merge-god dashboard --open
 ```
 
-You'll see a live, color-coded view of every repo, the PRs being processed, and
-recent activity.
+Leave the command running. The Sanctum shows the queue and current activity
+across your enabled repositories.
 
 ## 4. Drive it with labels
 
-merge-god only acts on PRs you label. From GitHub, add one of:
+Add `for-landing` to a PR you're ready to merge, or choose another label below.
 
 | Label | Behavior |
 | --- | --- |
-| `for-landing` | Basic processing — resolve conflicts, address reviews, fix CI, then merge. |
-| `for-review` | Everything above, **plus** a second pass for code quality, security, and best practices. |
-| `duplicate` | Hold normal processing until `merge-god duplicates` proves containment or identifies synthesis work. |
+| `for-landing` | Resolve conflicts, address reviews, fix CI, then merge. |
+| `for-review` | Add a second review for quality and security before merging. |
+| `duplicate` | Pause processing while you check for overlapping changes with `merge-god duplicates`. |
 | _(no label)_ | Skipped. |
 
 Want the agent to implement issues too? Enable
-[issue watching](./usage/#issue-watching) and label issues `for-impl`.
-
-## 5. Watch it work
-
-As the loop runs you'll see PRs move through conflict resolution → review
-response → CI fixes → merge. That's it — you're running merge-god.
+[issue watching](https://jrepp.github.io/merge-god/docs/usage/#issue-watching) and label issues `for-impl`.
