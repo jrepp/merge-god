@@ -22,7 +22,20 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Cache overtruss-web
+        uses: actions/cache@v4
+        id: web-cache
+        with:
+          path: node_modules/.overtruss
+          key: overtruss-web-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package.json') }}
+
+      - name: Build pinned overtruss-web
+        if: steps.web-cache.outputs.cache-hit != 'true'
+        run: npm run setup:web
+
       - name: Run local CI
+        env:
+          OVERTRUSS_WEB: node_modules/.overtruss/bin/overtruss-web
         run: npm run ci
 
   # Run general file-check hooks (trailing whitespace, EOF, YAML, JSON, etc.)

@@ -107,7 +107,7 @@ const { title, description, editPath } = Astro.props;
   }
   .docs-home {
     display: block;
-    padding: 0.4rem 0.6rem;
+    padding: var(--space-2) var(--space-3);
     border-radius: var(--radius-sm);
     font-weight: 600;
     color: var(--color-text-muted);
@@ -123,12 +123,12 @@ const { title, description, editPath } = Astro.props;
     margin-bottom: var(--space-5);
   }
   .nav-group-title {
-    font-size: 0.72rem;
+    font-size: 0.75rem;
     text-transform: uppercase;
     letter-spacing: 0.08em;
     color: var(--color-text-subtle);
     font-weight: 600;
-    padding: 0 0.6rem;
+    padding: 0 var(--space-3);
     margin-bottom: var(--space-2);
   }
   .nav-group ul {
@@ -138,10 +138,10 @@ const { title, description, editPath } = Astro.props;
   }
   .nav-group a {
     display: block;
-    padding: 0.4rem 0.6rem;
+    padding: var(--space-2) var(--space-3);
     border-radius: var(--radius-sm);
     color: var(--color-text-muted);
-    font-size: 0.92rem;
+    font-size: 0.875rem;
   }
   .nav-group a:hover {
     color: var(--color-text);
@@ -168,7 +168,7 @@ const { title, description, editPath } = Astro.props;
     margin: var(--space-8) 0 var(--space-4);
   }
   .docs-edit {
-    font-size: 0.88rem;
+    font-size: 0.875rem;
     color: var(--color-text-subtle);
   }
 
@@ -177,10 +177,11 @@ const { title, description, editPath } = Astro.props;
       grid-template-columns: 1fr;
     }
     .docs-sidebar {
+      grid-row: 2;
       position: static;
       max-height: none;
-      border-bottom: 1px solid var(--color-border-subtle);
-      padding-bottom: var(--space-5);
+      border-top: 1px solid var(--color-border-subtle);
+      padding-top: var(--space-5);
     }
   }
 </style>
@@ -189,7 +190,7 @@ const { title, description, editPath } = Astro.props;
   /* Long-form prose styling for rendered markdown */
   .prose {
     color: var(--color-text-muted);
-    font-size: 1.02rem;
+    font-size: 1rem;
     line-height: 1.7;
   }
   .prose h2 {
@@ -212,7 +213,7 @@ const { title, description, editPath } = Astro.props;
   }
   .prose ul,
   .prose ol {
-    padding-left: 1.4rem;
+    padding-left: var(--space-5);
   }
   .prose ul {
     list-style: disc;
@@ -230,7 +231,7 @@ const { title, description, editPath } = Astro.props;
     color: var(--color-primary-bright);
     text-decoration: underline;
     text-underline-offset: 2px;
-    text-decoration-color: rgba(211, 169, 96, 0.4);
+    text-decoration-color: var(--color-primary-dim);
   }
   .prose a:hover {
     color: var(--color-text);
@@ -256,12 +257,12 @@ const { title, description, editPath } = Astro.props;
     width: 100%;
     border-collapse: collapse;
     margin: 0 0 var(--space-5);
-    font-size: 0.94rem;
+    font-size: 1rem;
   }
   .prose th,
   .prose td {
     text-align: left;
-    padding: 0.6rem 0.8rem;
+    padding: var(--space-3);
     border-bottom: 1px solid var(--color-border-subtle);
   }
   .prose th {

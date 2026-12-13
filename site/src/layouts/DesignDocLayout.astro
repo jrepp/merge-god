@@ -118,7 +118,7 @@ const { title, status, created, updated, tags = [], editPath } = Astro.props;
 
   .design-home {
     display: block;
-    padding: 0.4rem 0.6rem;
+    padding: var(--space-2) var(--space-3);
     border-radius: var(--radius-sm);
     font-weight: 600;
     color: var(--color-text-muted);
@@ -136,12 +136,12 @@ const { title, status, created, updated, tags = [], editPath } = Astro.props;
   }
 
   .nav-group-title {
-    font-size: 0.72rem;
+    font-size: 0.75rem;
     text-transform: uppercase;
     letter-spacing: 0.08em;
     color: var(--color-text-subtle);
     font-weight: 600;
-    padding: 0 0.6rem;
+    padding: 0 var(--space-3);
     margin-bottom: var(--space-2);
   }
 
@@ -153,16 +153,16 @@ const { title, status, created, updated, tags = [], editPath } = Astro.props;
 
   .nav-group a {
     display: grid;
-    gap: 0.1rem;
-    padding: 0.5rem 0.6rem;
+    gap: 2px;
+    padding: var(--space-2) var(--space-3);
     border-radius: var(--radius-sm);
     color: var(--color-text-muted);
-    font-size: 0.9rem;
+    font-size: 0.875rem;
   }
 
   .nav-group a span {
     color: var(--color-text-subtle);
-    font-size: 0.72rem;
+    font-size: 0.75rem;
     font-weight: 700;
   }
 
@@ -198,14 +198,14 @@ const { title, status, created, updated, tags = [], editPath } = Astro.props;
 
   .metadata div {
     min-width: 9rem;
-    padding: 0.65rem 0.8rem;
+    padding: var(--space-3);
     border: 1px solid var(--color-border-subtle);
     border-radius: var(--radius-sm);
     background: var(--color-surface);
   }
 
   .metadata dt {
-    font-size: 0.72rem;
+    font-size: 0.75rem;
     color: var(--color-text-subtle);
     text-transform: uppercase;
     letter-spacing: 0.08em;
@@ -228,8 +228,8 @@ const { title, status, created, updated, tags = [], editPath } = Astro.props;
     border-radius: var(--radius-pill);
     color: var(--color-text-muted);
     background: var(--color-surface);
-    padding: 0.25rem 0.65rem;
-    font-size: 0.8rem;
+    padding: var(--space-1) var(--space-3);
+    font-size: 0.75rem;
   }
 
   .design-rule {
@@ -239,7 +239,7 @@ const { title, status, created, updated, tags = [], editPath } = Astro.props;
   }
 
   .design-edit {
-    font-size: 0.88rem;
+    font-size: 0.875rem;
     color: var(--color-text-subtle);
   }
 
@@ -249,10 +249,11 @@ const { title, status, created, updated, tags = [], editPath } = Astro.props;
     }
 
     .design-sidebar {
+      grid-row: 2;
       position: static;
       max-height: none;
-      border-bottom: 1px solid var(--color-border-subtle);
-      padding-bottom: var(--space-5);
+      border-top: 1px solid var(--color-border-subtle);
+      padding-top: var(--space-5);
     }
   }
 </style>
@@ -260,13 +261,13 @@ const { title, status, created, updated, tags = [], editPath } = Astro.props;
 <style is:global>
   .prose {
     color: var(--color-text-muted);
-    font-size: 1.02rem;
+    font-size: 1rem;
     line-height: 1.7;
   }
 
   .prose h2 {
     color: var(--color-text);
-    font-size: 1.55rem;
+    font-size: 1.5rem;
     letter-spacing: 0;
     margin: var(--space-8) 0 var(--space-3);
     padding-top: var(--space-2);
@@ -289,7 +290,7 @@ const { title, status, created, updated, tags = [], editPath } = Astro.props;
 
   .prose h4 {
     color: var(--color-text);
-    font-size: 1.05rem;
+    font-size: 1rem;
     letter-spacing: 0;
     margin: var(--space-5) 0 var(--space-2);
   }
@@ -302,7 +303,7 @@ const { title, status, created, updated, tags = [], editPath } = Astro.props;
 
   .prose ul,
   .prose ol {
-    padding-left: 1.4rem;
+    padding-left: var(--space-5);
   }
 
   .prose ul {
@@ -325,7 +326,7 @@ const { title, status, created, updated, tags = [], editPath } = Astro.props;
     color: var(--color-primary-bright);
     text-decoration: underline;
     text-underline-offset: 2px;
-    text-decoration-color: rgba(211, 169, 96, 0.4);
+    text-decoration-color: var(--color-primary-dim);
   }
 
   .prose a:hover {
@@ -343,13 +344,13 @@ const { title, status, created, updated, tags = [], editPath } = Astro.props;
     overflow-x: auto;
     border-collapse: collapse;
     margin: 0 0 var(--space-5);
-    font-size: 0.94rem;
+    font-size: 1rem;
   }
 
   .prose th,
   .prose td {
     text-align: left;
-    padding: 0.6rem 0.8rem;
+    padding: var(--space-3);
     border-bottom: 1px solid var(--color-border-subtle);
     min-width: 9rem;
   }

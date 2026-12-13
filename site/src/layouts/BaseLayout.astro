@@ -12,8 +12,8 @@ interface Props {
 }
 
 const {
-  title = "merge-god — Automated AI PR merging",
-  description = "merge-god is an automated PR processing and merging system that uses AI agents to continuously review, implement, and merge pull requests across your repositories.",
+  title = "merge-god — Pull request automation for GitHub",
+  description = "Label a pull request to have merge-god resolve conflicts, address review comments and fix failing checks. Track every repository in one dashboard.",
   bare = false,
 } = Astro.props;
 
@@ -41,7 +41,7 @@ const canonical = new URL(Astro.url.pathname, Astro.site).toString();
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
       rel="stylesheet"
     />
   </head>

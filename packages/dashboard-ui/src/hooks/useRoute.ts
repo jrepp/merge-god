@@ -52,7 +52,7 @@ export function useDashboardRoute(): {
       window.history.pushState(null, "", nextPath);
     }
     setRoute({ page, repoName: repoName ?? null });
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    window.scrollTo({ top: 0, behavior: "auto" });
   }, []);
 
   return { route, navigate };

@@ -78,7 +78,7 @@ export function LabelPill({
     <span
       style={style}
       className={`inline-flex items-center rounded-full border font-mono font-semibold whitespace-nowrap ${
-        compact ? "px-1.5 py-0.5 text-[10px] leading-tight" : "px-2 py-0.5 text-[11px] leading-tight"
+        compact ? "px-2 py-0.5 text-xs leading-tight" : "px-3 py-1 text-xs leading-tight"
       }`}
     >
       {text ?? label}

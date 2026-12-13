@@ -76,17 +76,17 @@ export function AlertsPage({ notifications, nowMs, onSelectRepo }: AlertsPagePro
   return (
     <div className="space-y-5">
       <OrnateFrame
-        title="Heralds & Alerts"
-        subtitle="In-app mirror of all ntfy notifications emitted by merge-god workers — persisted across restarts"
+        title="Alerts"
+        subtitle="Worker notifications and ntfy delivery status."
         variant={problemCount > 0 ? "crimson" : "default"}
         right={
           <div className="flex items-center gap-3 font-mono text-xs">
             <span className="text-[var(--color-text-muted)]">
-              TOTAL <strong className="text-[var(--color-primary-bright)]">{notifications.length}</strong>
+              Total <strong className="text-[var(--color-primary-bright)]">{notifications.length}</strong>
             </span>
             <span className="text-[var(--color-border)]">◆</span>
             <span className={problemCount > 0 ? "text-[var(--color-red)]" : "text-[var(--color-text-muted)]"}>
-              PROBLEMS <strong>{problemCount}</strong>
+              High priority <strong>{problemCount}</strong>
             </span>
           </div>
         }
@@ -96,7 +96,7 @@ export function AlertsPage({ notifications, nowMs, onSelectRepo }: AlertsPagePro
           {(
             [
               ["all", `All (${notifications.length})`],
-              ["problems", `Problems (${problemCount})`],
+              ["problems", `High priority (${problemCount})`],
               ["default", "Default"],
               ["low", "Low"],
             ] as [PriorityFilter, string][]
@@ -104,8 +104,9 @@ export function AlertsPage({ notifications, nowMs, onSelectRepo }: AlertsPagePro
             <button
               key={id}
               type="button"
+              aria-pressed={priorityFilter === id}
               onClick={() => setPriorityFilter(id)}
-              className={`border px-2.5 py-1 font-mono text-xs uppercase transition ${
+              className={`border px-3 py-1 font-mono text-xs transition ${
                 priorityFilter === id
                   ? id === "problems"
                     ? "border-[var(--color-red)] bg-[var(--color-red)]/18 text-[var(--color-red)]"
@@ -122,9 +123,9 @@ export function AlertsPage({ notifications, nowMs, onSelectRepo }: AlertsPagePro
               value={repoFilter}
               onChange={(e) => setRepoFilter(e.target.value)}
               aria-label="Filter notifications by repository"
-              className="border border-[var(--color-border)] bg-[var(--color-bg)] px-2.5 py-1 font-mono text-xs text-[var(--color-text)]"
+              className="border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-1 font-mono text-xs text-[var(--color-text)]"
             >
-              <option value="all">All vaults ({repos.length})</option>
+              <option value="all">All repositories ({repos.length})</option>
               {repos.map((r) => (
                 <option key={r} value={r}>
                   {r}
@@ -135,10 +136,11 @@ export function AlertsPage({ notifications, nowMs, onSelectRepo }: AlertsPagePro
 
           <input
             type="search"
+            aria-label="Search alerts"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search title, error, or tag..."
-            className="ml-auto min-w-[210px] border border-[var(--color-border)] bg-[var(--color-bg)] px-2.5 py-1 font-mono text-xs text-[var(--color-text)] placeholder:text-[var(--color-text-subtle)]"
+            placeholder="Search alerts…"
+            className="ml-auto min-w-0 border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-1 font-mono text-xs text-[var(--color-text)] placeholder:text-[var(--color-text-subtle)]"
           />
         </div>
 
@@ -146,17 +148,17 @@ export function AlertsPage({ notifications, nowMs, onSelectRepo }: AlertsPagePro
         {filtered.length === 0 ? (
           <div className="py-10 text-center font-mono text-xs text-[var(--color-text-muted)]">
             {notifications.length === 0
-              ? "No notifications recorded yet. Alerts emitted to ntfy will appear here in real time."
+              ? "No alerts yet. Worker notifications will appear here."
               : "No notifications match the current filters."}
           </div>
         ) : (
-          <div className="space-y-2.5">
+          <div className="space-y-3">
             {filtered.map((n) => {
               const problem = isProblemPriority(n.priority);
               return (
                 <article
                   key={`${n.id}-${n.created_at}`}
-                  className={`border p-3.5 transition ${
+                  className={`border p-4 transition ${
                     problem
                       ? "border-[var(--color-red)]/45 bg-[var(--color-red)]/[0.05]"
                       : "border-[var(--color-border)] bg-[var(--color-bg)]/70"
@@ -165,35 +167,35 @@ export function AlertsPage({ notifications, nowMs, onSelectRepo }: AlertsPagePro
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <span
-                        className={`border px-1.5 py-0.5 font-mono text-[10px] font-semibold tracking-wider uppercase ${priorityStyle(n.priority)}`}
+                        className={`border px-2 py-0.5 font-mono text-xs font-semibold ${priorityStyle(n.priority)}`}
                       >
                         {n.priority}
                       </span>
-                      <h3 className="font-display text-sm font-semibold text-[var(--color-text)]">
+                      <h3 className="text-sm font-semibold text-[var(--color-text)]">
                         {n.title || "Notification"}
                       </h3>
                       {n.repo_name && (
                         <button
                           type="button"
                           onClick={() => onSelectRepo(n.repo_name!)}
-                          className="border border-[var(--color-border)] bg-[var(--color-bg-elevated)] px-2 py-0.5 font-mono text-[11px] text-[var(--color-primary-bright)] hover:border-[var(--color-primary)]"
+                          className="border border-[var(--color-border)] bg-[var(--color-bg-elevated)] px-2 py-0.5 font-mono text-xs text-[var(--color-primary-bright)] hover:border-[var(--color-primary)]"
                         >
                           {n.repo_name}
                         </button>
                       )}
                       {n.pr_number !== null && (
-                        <span className="border border-[var(--color-cyan)]/40 bg-[var(--color-cyan)]/10 px-1.5 py-0.5 font-mono text-[11px] text-[var(--color-cyan)]">
+                        <span className="border border-[var(--color-cyan)]/40 bg-[var(--color-cyan)]/10 px-2 py-0.5 font-mono text-xs text-[var(--color-cyan)]">
                           PR #{n.pr_number}
                         </span>
                       )}
                       {n.issue_number !== null && (
-                        <span className="border border-[var(--color-amber)]/40 bg-[var(--color-amber)]/10 px-1.5 py-0.5 font-mono text-[11px] text-[var(--color-amber)]">
+                        <span className="border border-[var(--color-amber)]/40 bg-[var(--color-amber)]/10 px-2 py-0.5 font-mono text-xs text-[var(--color-amber)]">
                           Issue #{n.issue_number}
                         </span>
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2 font-mono text-[11px] text-[var(--color-text-subtle)]">
+                    <div className="flex items-center gap-2 font-mono text-xs text-[var(--color-text-subtle)]">
                       <span
                         className={
                           n.delivered
@@ -210,22 +212,22 @@ export function AlertsPage({ notifications, nowMs, onSelectRepo }: AlertsPagePro
                     </div>
                   </div>
 
-                  <p className="mt-2 whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-[var(--color-text-muted)]">
+                  <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-relaxed text-[var(--color-text-muted)]">
                     {n.message}
                   </p>
 
                   {(n.tags.length > 0 || n.error_message) && (
-                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
                       {n.tags.map((tag) => (
                         <span
                           key={tag}
-                          className="border border-[var(--color-border)]/70 bg-[var(--color-bg-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--color-text-subtle)]"
+                          className="border border-[var(--color-border)]/70 bg-[var(--color-bg-elevated)] px-2 py-0.5 font-mono text-xs text-[var(--color-text-subtle)]"
                         >
                           #{tag}
                         </span>
                       ))}
                       {n.error_message && (
-                        <span className="font-mono text-[10px] text-[var(--color-red)]">
+                        <span className="font-mono text-xs text-[var(--color-red)]">
                           ntfy error: {n.error_message}
                         </span>
                       )}
