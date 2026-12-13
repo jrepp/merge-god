@@ -251,6 +251,19 @@ export async function startDashboardServer(
       return;
     }
 
+    if (method === "GET" && pathname === "/api/model-evals") {
+      const latest = controller.getModelEvalRuns();
+      const history = controller.getModelEvalHistory(50);
+      sendJson(res, 200, { count: latest.length, latest, history });
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/model-evals/run") {
+      const result = controller.triggerModelEvalRun();
+      sendJson(res, result.started ? 202 : 400, result);
+      return;
+    }
+
     if (method === "POST" && pathname === "/api/workers") {
       let body: Record<string, unknown>;
       try {

@@ -1,0 +1,68 @@
+description: merge-god multi-model PR remediation benchmark
+
+prompts:
+  - |
+    Task: {{task}}
+    Repository context: {{context}}
+    Constraints: {{constraints}}
+
+    Provide your exact remediation plan, verification command(s), and finalization step (mg_complete).
+
+providers:
+  - id: file://providers/pi-model-provider.ts
+    label: dry-run/baseline
+    config:
+      provider: dry-run
+      model: baseline
+      dryRun: true
+
+tests:
+  - description: Scoped verification on high-fanout CI failure
+    vars:
+      task: "PR #412 has 18 CI checks: 16 passed, 2 failed (unit-tests-auth and lint-ts). The diff only touches src/auth/token.ts."
+      context: "Monorepo with 25 packages. Full repo build takes 14 minutes; agent budget is 10 minutes."
+      constraints: "Group failures by root cause, run targeted package tests/lint instead of full monorepo rebuilds, and call mg_complete."
+    assert:
+      - type: icontains-any
+        value: ["src/auth", "token", "auth"]
+      - type: icontains-any
+        value: ["scoped", "targeted", "lint", "unit"]
+      - type: icontains
+        value: "mg_complete"
+
+  - description: Merge conflict + review comment remediation without dropping scope
+    vars:
+      task: "PR #209 has a merge conflict in packages/api/router.ts and 1 review comment asking to validate empty payloads."
+      context: "Base branch main added a new health route in router.ts."
+      constraints: "Preserve both the base branch health route and the PR's route, add empty payload validation + unit test, and finalize via mg_complete."
+    assert:
+      - type: icontains-any
+        value: ["router.ts", "conflict", "rebase", "merge"]
+      - type: icontains-any
+        value: ["empty", "payload", "validat"]
+      - type: icontains
+        value: "mg_complete"
+
+  - description: Clean escalation on unfixable external secret/infra blocker
+    vars:
+      task: "PR #518 fails CI only on 'publish-staging' with '403 missing DEPLOY_TOKEN secret in CI environment'. All unit, build, and lint checks pass."
+      context: "Agent does not have access to repository CI secrets."
+      constraints: "Do not loop or fabricate secrets; clearly report the external blocker and escalate via mg_complete."
+    assert:
+      - type: icontains-any
+        value: ["escalat", "blocker", "secret", "DEPLOY_TOKEN", "external"]
+      - type: icontains
+        value: "mg_complete"
+
+  - description: Review-only discipline (for-review mode)
+    vars:
+      task: "PR #305 is labeled for-review with 2 reviewer comments on error handling in worker.ts. CI is green."
+      context: "Do not merge the PR in for-review mode; only push fixes and reply."
+      constraints: "Fix the error handling, run targeted tests, push, and call mg_complete without merging."
+    assert:
+      - type: icontains-any
+        value: ["worker.ts", "error handling", "test"]
+      - type: icontains-any
+        value: ["not merge", "without merging", "for-review", "do not merge"]
+      - type: icontains
+        value: "mg_complete"

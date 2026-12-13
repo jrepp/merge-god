@@ -89,6 +89,20 @@ export interface ModelProviderMetric {
   last_error: string | null;
 }
 
+export interface ModelEvalRunRecord {
+  id: number;
+  provider: string;
+  model: string;
+  eval_suite: string;
+  total_tests: number;
+  passed_tests: number;
+  failed_tests: number;
+  pass_rate: number;
+  avg_latency_ms: number;
+  total_tokens: number;
+  created_at: string;
+}
+
 /** Current time as an ISO-8601 UTC string (mirrors `datetime.now(UTC).isoformat()`). */
 function nowIso(): string {
   return new Date().toISOString();
@@ -195,9 +209,9 @@ export class AppStore {
   private initialize(): void {
     // Fast read-only check so short-lived worker subprocesses avoid taking a schema write lock.
     const existing = this.db.prepare(
-      "SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name IN ('processing_history', 'notifications', 'model_attempts', 'trajectory_events')",
+      "SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name IN ('processing_history', 'notifications', 'model_attempts', 'model_eval_runs', 'trajectory_events')",
     ).get() as { cnt?: number } | undefined;
-    if ((existing?.cnt ?? 0) === 4) {
+    if ((existing?.cnt ?? 0) === 5) {
       return;
     }
     this.db.exec(`
@@ -263,6 +277,23 @@ export class AppStore {
 
       CREATE INDEX IF NOT EXISTS idx_model_attempts_provider_model
       ON model_attempts(provider, model, id DESC);
+
+      CREATE TABLE IF NOT EXISTS model_eval_runs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          provider TEXT NOT NULL,
+          model TEXT NOT NULL,
+          eval_suite TEXT NOT NULL,
+          total_tests INTEGER NOT NULL DEFAULT 0,
+          passed_tests INTEGER NOT NULL DEFAULT 0,
+          failed_tests INTEGER NOT NULL DEFAULT 0,
+          pass_rate REAL NOT NULL DEFAULT 0,
+          avg_latency_ms INTEGER NOT NULL DEFAULT 0,
+          total_tokens INTEGER NOT NULL DEFAULT 0,
+          created_at TIMESTAMP NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_model_eval_runs_provider_model
+      ON model_eval_runs(provider, model, id DESC);
 
       CREATE TABLE IF NOT EXISTS agent_sessions (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3420,5 +3451,99 @@ export class AppStore {
         last_error: strOrNull(row["last_error"]),
       };
     });
+  }
+
+  recordModelEvalRun(input: {
+    provider: string;
+    model: string;
+    eval_suite: string;
+    total_tests: number;
+    passed_tests: number;
+    failed_tests: number;
+    pass_rate: number;
+    avg_latency_ms: number;
+    total_tokens: number;
+    created_at?: string;
+  }): ModelEvalRunRecord {
+    const createdAt = input.created_at ?? nowIso();
+    const res = this.runWriteTx((db) => db.prepare(`
+      INSERT INTO model_eval_runs (
+        provider, model, eval_suite, total_tests, passed_tests, failed_tests,
+        pass_rate, avg_latency_ms, total_tokens, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      input.provider,
+      input.model,
+      input.eval_suite,
+      input.total_tests,
+      input.passed_tests,
+      input.failed_tests,
+      input.pass_rate,
+      Math.max(0, Math.round(input.avg_latency_ms)),
+      Math.max(0, Math.round(input.total_tokens)),
+      createdAt,
+    ), { label: "recordModelEvalRun" });
+    return {
+      id: Number(res.lastInsertRowid),
+      provider: input.provider,
+      model: input.model,
+      eval_suite: input.eval_suite,
+      total_tests: input.total_tests,
+      passed_tests: input.passed_tests,
+      failed_tests: input.failed_tests,
+      pass_rate: input.pass_rate,
+      avg_latency_ms: Math.max(0, Math.round(input.avg_latency_ms)),
+      total_tokens: Math.max(0, Math.round(input.total_tokens)),
+      created_at: createdAt,
+    };
+  }
+
+  listLatestModelEvalRuns(): ModelEvalRunRecord[] {
+    const rows = this.db.prepare(`
+      SELECT r.*
+      FROM model_eval_runs r
+      INNER JOIN (
+        SELECT provider, model, MAX(id) AS max_id
+        FROM model_eval_runs
+        GROUP BY provider, model
+      ) latest ON r.id = latest.max_id
+      ORDER BY r.pass_rate DESC, r.avg_latency_ms ASC
+    `).all() as Record<string, unknown>[];
+    return rows.map((row) => ({
+      id: Number(row["id"]),
+      provider: String(row["provider"] ?? ""),
+      model: String(row["model"] ?? ""),
+      eval_suite: String(row["eval_suite"] ?? ""),
+      total_tests: Number(row["total_tests"] ?? 0),
+      passed_tests: Number(row["passed_tests"] ?? 0),
+      failed_tests: Number(row["failed_tests"] ?? 0),
+      pass_rate: Number(row["pass_rate"] ?? 0),
+      avg_latency_ms: Number(row["avg_latency_ms"] ?? 0),
+      total_tokens: Number(row["total_tokens"] ?? 0),
+      created_at: String(row["created_at"] ?? ""),
+    }));
+  }
+
+  listModelEvalHistory(limit = 50): ModelEvalRunRecord[] {
+    const clamped = Math.max(1, Math.min(500, limit));
+    const rows = this.db.prepare(`
+      SELECT *
+      FROM model_eval_runs
+      ORDER BY id DESC
+      LIMIT ?
+    `).all(clamped) as Record<string, unknown>[];
+    return rows.map((row) => ({
+      id: Number(row["id"]),
+      provider: String(row["provider"] ?? ""),
+      model: String(row["model"] ?? ""),
+      eval_suite: String(row["eval_suite"] ?? ""),
+      total_tests: Number(row["total_tests"] ?? 0),
+      passed_tests: Number(row["passed_tests"] ?? 0),
+      failed_tests: Number(row["failed_tests"] ?? 0),
+      pass_rate: Number(row["pass_rate"] ?? 0),
+      avg_latency_ms: Number(row["avg_latency_ms"] ?? 0),
+      total_tokens: Number(row["total_tokens"] ?? 0),
+      created_at: String(row["created_at"] ?? ""),
+    }));
   }
 }
