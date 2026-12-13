@@ -44,6 +44,8 @@
     "setup:web": "cargo install --locked --git https://github.com/jrepp/overtruss --rev d7072107f259050ed7a747f8b07a293052341094 --root node_modules/.overtruss overtruss-web",
     "audit:web": "node scripts/check-web.mjs --audit",
     "check:web": "node scripts/check-web.mjs",
+    "audit:ts": "node scripts/run-overtruss-ts.mjs",
+    "check:ts": "node scripts/run-overtruss-ts.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test tests/*.test.ts packages/github-sync/tests/*.test.ts packages/workflow-ir-core/tests/*.test.ts",
     "test:pi-interactions": "node --import tsx --test tests/pi_agent_interactions.test.ts",
