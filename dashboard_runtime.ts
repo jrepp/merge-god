@@ -48,6 +48,7 @@ import {
   type RepoSnapshot,
   type RepoStatsSnapshot,
   type WorkerPoolSnapshot,
+  type WorkerPoolState,
   type WorkerProfileSnapshot,
   type WorkerRunPattern,
   type WorkflowStateSnapshotDto,
@@ -307,6 +308,41 @@ export function resolveWorkerProfileWithFailover(
 export function parseWorkerRunPattern(raw: unknown): WorkerRunPattern {
   if (raw === "retry" || raw === "side_by_side" || raw === "failover") return raw;
   return "failover";
+}
+
+export function detectSystemicProviderFailure(
+  errorMessage: string | null | undefined,
+  durationMs: number,
+): { isSystemic: boolean; cause: string; reason: string } {
+  const msg = (errorMessage ?? "").toLowerCase();
+  if (
+    msg.includes("401") ||
+    msg.includes("unauthorized") ||
+    msg.includes("credential helper") ||
+    msg.includes("invalid api key") ||
+    msg.includes("token expired")
+  ) {
+    return {
+      isSystemic: true,
+      cause: "provider_auth",
+      reason: `Provider authentication failed (${(errorMessage ?? "401 Unauthorized").slice(0, 140)})`,
+    };
+  }
+  if (msg.includes("econnrefused") || msg.includes("enotfound") || msg.includes("503 service unavailable")) {
+    return {
+      isSystemic: true,
+      cause: "provider_unreachable",
+      reason: `Model provider unreachable (${(errorMessage ?? "connection error").slice(0, 140)})`,
+    };
+  }
+  if (durationMs > 0 && durationMs < 45_000 && msg.includes("without reporting mg_complete")) {
+    return {
+      isSystemic: true,
+      cause: "rapid_zero_token_failure",
+      reason: `Rapid agent failure (${Math.round(durationMs / 1000)}s): ${(errorMessage ?? "").slice(0, 140)}`,
+    };
+  }
+  return { isSystemic: false, cause: "none", reason: "" };
 }
 
 export interface WorkerDispatchPlan {
@@ -1670,6 +1706,13 @@ export class DashboardController {
   private workerProfiles: WorkerProfileSnapshot[] = [];
   private runPattern: WorkerRunPattern = "failover";
   private retryLimit = 2;
+  private parkedReason: string | null = null;
+  private parkedCause: string | null = null;
+  private parkedAt: string | null = null;
+  private resumeWorkers: number | null = null;
+  private providerAuthRunbook: string | null = null;
+  private consecutiveSystemicFailures = 0;
+  private readonly parkEventsByCause = new Map<string, number>();
   private readonly failedProfileCountsByRepo = new Map<string, Map<string, number>>();
   private readonly inMemoryModelAttempts: Array<{
     provider: string;
@@ -1775,6 +1818,9 @@ export class DashboardController {
     const doormatConfig = asRecord(cfg["doormat"]);
     this.workerProfiles = parseWorkerProfiles(cfg["worker_profiles"]);
     this.runPattern = parseWorkerRunPattern(cfg["run_pattern"]);
+    if (typeof cfg["provider_auth_runbook"] === "string" && cfg["provider_auth_runbook"].trim()) {
+      this.providerAuthRunbook = cfg["provider_auth_runbook"].trim();
+    }
     if (typeof cfg["worker_retry_limit"] === "number" && Number.isInteger(cfg["worker_retry_limit"]) && cfg["worker_retry_limit"] >= 1) {
       this.retryLimit = cfg["worker_retry_limit"];
     }
@@ -1894,16 +1940,77 @@ export class DashboardController {
   getWorkerPoolStatus(): WorkerPoolSnapshot {
     const enabledCount = this.monitors.filter((m) => m.enabled).length;
     const maxWorkers = Math.max(16, enabledCount);
+    const state: WorkerPoolState = this.parkedAt
+      ? "parked"
+      : this.targetWorkers > 0
+        ? "running"
+        : "paused";
     return {
       target_workers: this.targetWorkers,
       active_workers: this.activeWorkerLoops,
       max_workers: maxWorkers,
+      state,
+      parked_reason: this.parkedReason,
+      parked_cause: this.parkedCause,
+      parked_at: this.parkedAt,
+      resume_workers: this.resumeWorkers,
+      provider_auth_runbook: this.providerAuthRunbook,
+      park_events: Object.fromEntries(this.parkEventsByCause.entries()),
       run_pattern: this.runPattern,
       retry_limit: this.retryLimit,
       profiles: this.workerProfiles,
       metrics: this.getModelProviderMetrics(),
       eval_runs: this.getModelEvalRuns(),
     };
+  }
+
+  /** Park the worker pool cleanly (operator action or automatic provider/auth circuit breaker). */
+  parkWorkers(reason: string, cause = "manual"): WorkerPoolSnapshot {
+    if (!this.parkedAt) {
+      this.resumeWorkers = this.targetWorkers > 0 ? this.targetWorkers : (this.resumeWorkers ?? 1);
+      this.parkedAt = nowIso();
+    }
+    this.parkedReason = reason.trim() || "Worker pool parked";
+    this.parkedCause = cause.trim() || "manual";
+    this.parkEventsByCause.set(this.parkedCause, (this.parkEventsByCause.get(this.parkedCause) ?? 0) + 1);
+    this.targetWorkers = 0;
+    this.logWriter?.log(`PARKED worker pool (cause=${this.parkedCause}): ${this.parkedReason}`);
+    if (this.db) {
+      try {
+        const runbookSuffix =
+          this.parkedCause === "provider_auth" && this.providerAuthRunbook
+            ? `\n\nRunbook:\n${this.providerAuthRunbook}`
+            : "";
+        const rec = this.db.appStore.recordNotification({
+          repo_name: null,
+          title: `Worker Pool Parked (${this.parkedCause})`,
+          message: `${this.parkedReason}${runbookSuffix}`,
+          priority: "urgent",
+          tags: ["rotating_light", "pause_button"],
+          channel: "internal",
+          delivered: true,
+        });
+        this.recentNotifications = [rec, ...this.recentNotifications].slice(0, 150);
+      } catch {
+        // ignore notification persistence error
+      }
+    }
+    this.scheduleNotify("workers_parked", true);
+    return this.getWorkerPoolStatus();
+  }
+
+  /** Unpark the worker pool and restore saved (or requested) worker concurrency. */
+  unparkWorkers(requestedWorkers?: number): WorkerPoolSnapshot {
+    const restore =
+      typeof requestedWorkers === "number" && Number.isInteger(requestedWorkers) && requestedWorkers > 0
+        ? requestedWorkers
+        : (this.resumeWorkers ?? Math.max(1, this.workerProfiles.length));
+    this.parkedAt = null;
+    this.parkedReason = null;
+    this.parkedCause = null;
+    this.consecutiveSystemicFailures = 0;
+    this.logWriter?.log(`UNPARKED worker pool -> restoring ${restore} worker(s)`);
+    return this.setWorkerCount(restore);
   }
 
   /** Dynamically update online worker run pattern and/or retry limit without restart. */
@@ -2104,12 +2211,28 @@ export class DashboardController {
     if (profile) {
       if (success) {
         this.failedProfileCountsByRepo.delete(repoName);
+        this.consecutiveSystemicFailures = 0;
       } else {
         const counts = this.failedProfileCountsByRepo.get(repoName) ?? new Map<string, number>();
         const key = workerProfileKey(profile);
         counts.set(key, (counts.get(key) ?? 0) + 1);
         this.failedProfileCountsByRepo.set(repoName, counts);
       }
+    }
+
+    if (!success) {
+      const systemic = detectSystemicProviderFailure(errorMessage, durationMs);
+      if (systemic.isSystemic) {
+        this.consecutiveSystemicFailures += 1;
+        const threshold = systemic.cause === "provider_auth" ? 1 : 3;
+        if (this.consecutiveSystemicFailures >= threshold && !this.parkedAt) {
+          this.parkWorkers(systemic.reason, systemic.cause);
+        }
+      } else {
+        this.consecutiveSystemicFailures = 0;
+      }
+    } else {
+      this.consecutiveSystemicFailures = 0;
     }
 
     this.inMemoryModelAttempts.push({
@@ -2291,8 +2414,8 @@ export class DashboardController {
     monitor.agentRunning = false;
     monitor.agentTelemetry = null;
     monitor.pending_confirmation = null;
-    monitor.current_action = "Re-firing run...";
-    monitor.logs.append("Operator requested run re-fire");
+    monitor.current_action = "Restarting run…";
+    monitor.logs.append("Operator requested a restart");
     const ok = monitor.start();
     this.scheduleNotify(`${name}:restart`, true);
     return ok;

@@ -279,11 +279,19 @@ export interface ModelEvalRunSnapshot {
 }
 
 export type WorkerRunPattern = "failover" | "retry" | "side_by_side";
+export type WorkerPoolState = "running" | "paused" | "parked";
 
 export interface WorkerPoolSnapshot {
   target_workers: number;
   active_workers: number;
   max_workers: number;
+  state?: WorkerPoolState;
+  parked_reason?: string | null;
+  parked_cause?: string | null;
+  parked_at?: string | null;
+  resume_workers?: number | null;
+  provider_auth_runbook?: string | null;
+  park_events?: Record<string, number>;
   run_pattern?: WorkerRunPattern;
   retry_limit?: number;
   profiles?: WorkerProfileSnapshot[];

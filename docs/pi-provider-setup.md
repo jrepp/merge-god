@@ -153,3 +153,64 @@ PI_MODEL=glm-5-3
 
 Export all other provider variables in the parent environment or use Pi's
 credential files and key-command support.
+
+## Parked Worker & Provider Auth Recovery Runbook
+
+When a model provider session expires (`HTTP 401 Unauthorized`, credential helper
+failure, or repeated zero-token rapid failures), `merge-god` automatically
+transitions the worker pool into the **`parked`** state so open PRs do not
+accumulate false `merge:failed` / `merge:blocked` labels.
+
+### 1. Prometheus Alerting (`GET /metrics`)
+
+Scrape `http://127.0.0.1:4173/metrics` with Prometheus and alert when workers
+park:
+
+```yaml
+- alert: MergeGodWorkerPoolParked
+  expr: merge_god_worker_pool_parked == 1
+  for: 1m
+  labels:
+    severity: critical
+  annotations:
+    summary: "merge-god worker pool is parked"
+    description: "Inspect /api/workers for parked_reason and run the provider auth recovery runbook."
+```
+
+Key exported metrics include:
+
+- `merge_god_worker_pool_parked` (`1` when parked, `0` otherwise)
+- `merge_god_worker_pool_state{state="running|paused|parked"}`
+- `merge_god_worker_pool_parked_duration_seconds`
+- `merge_god_worker_pool_park_events_total{cause="..."}`
+- `merge_god_model_runs_total{provider,model,outcome}` & `merge_god_model_eval_pass_rate{provider,model,suite}`
+- `merge_god_db_write_queue_retries_total` & `merge_god_db_write_queue_failed_total`
+
+### 2. Re-authenticating a Credential Helper (`!cmd` in `models.json`)
+
+For providers backed by a short-lived SSO credential helper (such as
+`apiKey: "!rhaiis-cred-helper token"` or another custom key helper):
+
+1. Re-authenticate interactively:
+
+   ```bash
+   <your-cred-helper> login
+   ```
+
+2. Install the helper's background keepalive (if supported) so idle sessions do
+   not expire:
+
+   ```bash
+   <your-cred-helper> keepalive --install
+   ```
+
+3. Verify the helper returns a valid token, then unpark the worker pool online
+   (zero restart required):
+
+   ```bash
+   curl -X POST http://127.0.0.1:4173/api/workers/unpark
+   ```
+
+You can also attach your local team-specific instructions to `config.yaml` via
+`provider_auth_runbook:` so they appear automatically in `/api/workers` and
+urgent `/alerts` notifications whenever the pool parks on an auth failure.

@@ -6,6 +6,7 @@ import path from "node:path";
 
 import {
   DashboardController,
+  detectSystemicProviderFailure,
   parseWorkerProfiles,
   planWorkerDispatch,
   processFailureReason,
@@ -355,6 +356,35 @@ describe("dashboard runtime + HTTP/SSE server", () => {
         body: JSON.stringify({ run_pattern: "unknown_mode" }),
       });
       assert.equal(badPattern.status, 400);
+
+      // Worker pool parked state + Prometheus /metrics scraping
+      const parkRes = await fetch(`${server.url}/api/workers/park`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "HTTP 401 Unauthorized", cause: "provider_auth" }),
+      });
+      assert.equal(parkRes.status, 200);
+      const parkJson = (await parkRes.json()) as { state: string; target_workers: number; parked_cause: string };
+      assert.equal(parkJson.state, "parked");
+      assert.equal(parkJson.target_workers, 0);
+      assert.equal(parkJson.parked_cause, "provider_auth");
+
+      const promRes = await fetch(`${server.url}/metrics`);
+      assert.equal(promRes.status, 200);
+      const promText = await promRes.text();
+      assert.ok(promText.includes("merge_god_worker_pool_parked 1"));
+      assert.ok(promText.includes('merge_god_worker_pool_state{state="parked"} 1'));
+      assert.ok(promText.includes('merge_god_worker_pool_park_events_total{cause="provider_auth"} 1'));
+
+      const unparkRes = await fetch(`${server.url}/api/workers/unpark`, { method: "POST" });
+      assert.equal(unparkRes.status, 200);
+      const unparkJson = (await unparkRes.json()) as { state: string; target_workers: number };
+      assert.equal(unparkJson.state, "running");
+      assert.equal(unparkJson.target_workers, 3);
+
+      const sysAuth = detectSystemicProviderFailure("HTTP 401 Unauthorized", 900);
+      assert.equal(sysAuth.isSystemic, true);
+      assert.equal(sysAuth.cause, "provider_auth");
 
       abort.abort();
     } finally {
