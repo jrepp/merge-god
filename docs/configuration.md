@@ -11,18 +11,15 @@ your local `config.yaml`.
 
 Point the dashboard at any other YAML file with
 `npx tsx dashboard.ts path/to/config.yaml` or
-`npx merge-god@latest --config path/to/config.yaml dashboard`.
+`merge-god --config path/to/config.yaml dashboard`.
 
 You can also bootstrap one interactively: run `npx tsx dashboard.ts` with no
 config present and it will walk you through adding repos with live validation.
 
-```bash
-# from the published package
-npx merge-god@latest init --repo /Users/you/dev/my-project
+To start with multiple repositories, repeat `--repo` for each checkout.
 
-# from a source checkout
-cp config.example.yaml config.yaml
-npx tsx dashboard.ts --dry-run
+```bash
+merge-god init --repo /Users/you/dev/api --repo /Users/you/dev/web
 ```
 
 ## Repositories
@@ -46,7 +43,7 @@ repos:
 | `repo` | string | inferred | Expected `HOST/OWNER/REPO`, `OWNER/REPO`, or GitHub URL. Startup fails before mutation if the checkout remote does not match. |
 | `name` | string | dir name | Display name in the dashboard. |
 | `enabled` | bool | `true` | Set `false` to skip this repo. |
-| `watch_issues` | bool | `false` | Monitor `for-impl` issues and implement them as PRs. See [Usage](./usage/#issue-watching). |
+| `watch_issues` | bool | `false` | Monitor `for-impl` issues and implement them as PRs. See [Usage](https://jrepp.github.io/merge-god/docs/usage/#issue-watching). |
 | `interactive` | bool | `true` | In TUI mode, prompt for confirmation before acting. Ignored (always off) in non-TUI mode. |
 
 ```yaml
@@ -55,6 +52,36 @@ repos:
     name: "Disabled Project"
     enabled: false   # skipped entirely
 ```
+
+## External repositories
+
+You can keep merge rules outside a project that has no policy file of its own.
+In your local `config.yaml`, set `commandments_dir` to an absolute path outside
+the checkout. Give each repository a unique name.
+
+```yaml
+commandments_dir: /Users/you/merge-god-rules
+repos:
+  - name: api
+    path: /Users/you/dev/api
+```
+
+From the directory containing `config.yaml`, preview the rule summary, then
+save the rules for `api`.
+
+```bash
+merge-god commandments show --repo api
+merge-god commandments derive --repo api
+```
+
+Review `/Users/you/merge-god-rules/api.yaml`. merge-god draws on the project's
+contributor instructions and build scripts, with default rules when needed.
+Running `derive` again reuses the saved file. To use a different file for one
+repo, set its `external_commandments` to the absolute file path.
+
+Explicit `guidance` and [repo-local merge rules](#merge-rules) take precedence
+over external rules. Set `enabled: false` on a repo to pause processing on the
+next dashboard launch.
 
 ## Label-based processing
 
@@ -342,5 +369,5 @@ It verifies that every `path` exists and is a valid git repo, that
 `pr-loop.ts` is present, and summarizes what would launch — then exits
 without starting anything.
 
-Need a starting shape? See [Scenarios](./scenarios/) for complete example
+Need a starting shape? See [Scenarios](https://jrepp.github.io/merge-god/docs/scenarios/) for complete example
 configs.
