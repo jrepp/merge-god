@@ -20,6 +20,7 @@ export interface AutoDeployOptions {
   branch: string;
   remote: string;
   intervalSeconds: number;
+  drainTimeoutSeconds: number;
   workers: number;
   port: number | null;
   once: boolean;
@@ -28,12 +29,14 @@ export interface AutoDeployOptions {
 }
 
 const DEFAULT_REPO_ROOT = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_DASHBOARD_PORT = 4173;
 
 export function parseAutoDeployArgs(argv: string[], repoRoot = DEFAULT_REPO_ROOT): AutoDeployOptions {
   let configPath = "config.yaml";
   let branch = "main";
   let remote = "origin";
   let intervalSeconds = 60;
+  let drainTimeoutSeconds = 1800;
   let workers = 1;
   let port: number | null = null;
   let once = false;
@@ -48,6 +51,9 @@ export function parseAutoDeployArgs(argv: string[], repoRoot = DEFAULT_REPO_ROOT
     } else if (arg === "--interval" && argv[i + 1]) {
       const n = Number.parseInt(argv[++i]!, 10);
       if (Number.isFinite(n) && n >= 5) intervalSeconds = n;
+    } else if (arg === "--drain-timeout" && argv[i + 1]) {
+      const n = Number.parseInt(argv[++i]!, 10);
+      if (Number.isFinite(n) && n >= 0) drainTimeoutSeconds = n;
     } else if (arg === "--workers" && argv[i + 1]) {
       const n = Number.parseInt(argv[++i]!, 10);
       if (Number.isFinite(n) && n >= 0) workers = n;
@@ -65,7 +71,7 @@ export function parseAutoDeployArgs(argv: string[], repoRoot = DEFAULT_REPO_ROOT
     }
   }
 
-  return { configPath, branch, remote, intervalSeconds, workers, port, once, dryRun, repoRoot };
+  return { configPath, branch, remote, intervalSeconds, drainTimeoutSeconds, workers, port, once, dryRun, repoRoot };
 }
 
 export function shouldRebuildDashboardUi(changedFiles: string[], repoRoot = DEFAULT_REPO_ROOT): boolean {
@@ -188,6 +194,113 @@ export function checkAndPullUpdates(
   return { updated: true, rebuiltUi, fromSha: diffBase, toSha: remoteSha, skippedReason: null };
 }
 
+export interface DrainWorkersResult {
+  drained: boolean;
+  parked: boolean;
+  remainingActive: number;
+  elapsedMs: number;
+  skippedReason: string | null;
+}
+
+export async function drainWorkersBeforeRestart(opts: {
+  baseUrl: string;
+  reason: string;
+  timeoutMs: number;
+  pollIntervalMs?: number;
+  onProgress?: (activeCount: number) => void;
+}): Promise<DrainWorkersResult> {
+  const startedAt = Date.now();
+  const pollIntervalMs = Math.max(50, opts.pollIntervalMs ?? 5000);
+  const baseUrl = opts.baseUrl.replace(/\/+$/, "");
+
+  let parked = false;
+  try {
+    const parkRes = await fetch(`${baseUrl}/api/workers/park`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason: opts.reason }),
+      signal: AbortSignal.timeout(5000),
+    });
+    parked = parkRes.ok;
+  } catch {
+    return {
+      drained: true,
+      parked: false,
+      remainingActive: 0,
+      elapsedMs: Date.now() - startedAt,
+      skippedReason: "dashboard_unreachable",
+    };
+  }
+
+  if (opts.timeoutMs <= 0) {
+    return {
+      drained: true,
+      parked,
+      remainingActive: 0,
+      elapsedMs: Date.now() - startedAt,
+      skippedReason: "drain_disabled",
+    };
+  }
+
+  let lastReportedCount: number | null = null;
+  let remainingActive = 0;
+  for (;;) {
+    try {
+      const activeRes = await fetch(`${baseUrl}/api/active`, {
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!activeRes.ok) {
+        return {
+          drained: true,
+          parked,
+          remainingActive: 0,
+          elapsedMs: Date.now() - startedAt,
+          skippedReason: `active_endpoint_http_${activeRes.status}`,
+        };
+      }
+      const payload = (await activeRes.json()) as { runs?: unknown[] };
+      remainingActive = Array.isArray(payload.runs) ? payload.runs.length : 0;
+    } catch {
+      return {
+        drained: true,
+        parked,
+        remainingActive: 0,
+        elapsedMs: Date.now() - startedAt,
+        skippedReason: "dashboard_unreachable",
+      };
+    }
+
+    if (remainingActive === 0) {
+      return {
+        drained: true,
+        parked,
+        remainingActive: 0,
+        elapsedMs: Date.now() - startedAt,
+        skippedReason: null,
+      };
+    }
+
+    if (lastReportedCount !== remainingActive) {
+      lastReportedCount = remainingActive;
+      opts.onProgress?.(remainingActive);
+    }
+
+    const elapsedMs = Date.now() - startedAt;
+    if (elapsedMs >= opts.timeoutMs) {
+      return {
+        drained: false,
+        parked,
+        remainingActive,
+        elapsedMs,
+        skippedReason: "drain_timeout",
+      };
+    }
+
+    const sleepMs = Math.min(pollIntervalMs, Math.max(50, opts.timeoutMs - elapsedMs));
+    await new Promise((resolve) => setTimeout(resolve, sleepMs));
+  }
+}
+
 async function stopChildGracefully(child: ChildProcess | null, graceMs = 8000): Promise<void> {
   if (!child || child.exitCode !== null || child.killed) return;
   await new Promise<void>((resolve) => {
@@ -270,14 +383,32 @@ async function runSupervisor(opts: AutoDeployOptions): Promise<void> {
     if (shuttingDown || restarting) return;
     const result = checkAndPullUpdates(opts, deployedSha);
     if (!result.updated || opts.dryRun) return;
+    const targetSha = result.toSha?.slice(0, 7) ?? "latest";
     console.log(
-      `[auto-deploy] New commit on ${opts.remote}/${opts.branch}: ${result.fromSha?.slice(0, 7)}..${result.toSha?.slice(0, 7)} (rebuiltUi=${result.rebuiltUi}). Restarting worker...`,
+      `[auto-deploy] New commit on ${opts.remote}/${opts.branch}: ${result.fromSha?.slice(0, 7)}..${targetSha} (rebuiltUi=${result.rebuiltUi}). Draining active workers before zero-downtime upgrade...`,
     );
     restarting = true;
-    void stopChildGracefully(child).finally(() => {
-      restarting = false;
-      if (!shuttingDown) spawnDashboard();
-    });
+    const baseUrl = `http://127.0.0.1:${opts.port ?? DEFAULT_DASHBOARD_PORT}`;
+    void drainWorkersBeforeRestart({
+      baseUrl,
+      reason: `auto-deploy draining before upgrade to ${targetSha}`,
+      timeoutMs: opts.drainTimeoutSeconds * 1000,
+      onProgress: (activeCount) => {
+        console.log(
+          `[auto-deploy] Waiting for ${activeCount} active worker(s) to finish before upgrading to ${targetSha}...`,
+        );
+      },
+    })
+      .then((drain) => {
+        console.log(
+          `[auto-deploy] Drain complete (drained=${drain.drained}, remaining=${drain.remainingActive}, elapsed=${Math.round(drain.elapsedMs / 1000)}s${drain.skippedReason ? `, note=${drain.skippedReason}` : ""}). Restarting worker...`,
+        );
+        return stopChildGracefully(child);
+      })
+      .finally(() => {
+        restarting = false;
+        if (!shuttingDown) spawnDashboard();
+      });
   }, opts.intervalSeconds * 1000);
 }
 
