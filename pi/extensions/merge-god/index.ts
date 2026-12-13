@@ -284,14 +284,15 @@ export function registerMergeGodPiExtension(
       const completed = now();
       const automatic = exactRuntimeTelemetry();
       const usage = automatic?.["usage"] as Record<string, unknown> | undefined;
-      if (!completionReported && lastAssistantSummary.length > 0 && runtimeToolFailureCount === 0) {
+      if (!completionReported && lastAssistantSummary.length > 0) {
         completionReported = true;
-        const looksBlocked = /\b(blocked|cannot merge|unable to merge|failed to|unresolvable)\b/i.test(lastAssistantSummary);
+        const looksBlocked = /\b(blocked|cannot merge|unable to merge|failed to|unresolvable|cannot self-approve|review_required)\b/i.test(lastAssistantSummary);
         await executeInteraction(
           PI_TOOL_NAMES.complete,
           mergeRuntimeTelemetry({
             status: looksBlocked ? "failure" : "success",
             summary: lastAssistantSummary,
+            ...(looksBlocked ? { error: lastAssistantSummary } : {}),
             auto_finalized: true,
           }),
         );
