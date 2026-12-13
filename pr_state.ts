@@ -5,7 +5,15 @@
  * the stable state vocabulary and deterministic label selection rules.
  */
 
-export type PrProcessingState = "ready" | "processing" | "embarked" | "blocked" | "failed" | "complete";
+export type PrProcessingState =
+  | "ready"
+  | "processing"
+  | "embarked"
+  | "blocked"
+  | "failed"
+  | "failed:compliance"
+  | "failed:security"
+  | "complete";
 
 export interface PrStateLabelDefinition {
   name: string;
@@ -39,6 +47,16 @@ export const PR_STATE_LABELS: Record<PrProcessingState, PrStateLabelDefinition> 
     color: "BE123C",
     description: "merge-god processing failed",
   },
+  "failed:compliance": {
+    name: "failed:compliance",
+    color: "9F1239",
+    description: "merge-god detected failing compliance, SOX, audit, or governance policy checks",
+  },
+  "failed:security": {
+    name: "failed:security",
+    color: "881337",
+    description: "merge-god detected failing security, vulnerability, or secret-scanning checks",
+  },
   complete: {
     name: "merge:complete",
     color: "115E59",
@@ -51,6 +69,8 @@ export const ACTIVE_PR_PROCESSING_STATES: PrProcessingState[] = [
   "embarked",
   "blocked",
   "failed",
+  "failed:compliance",
+  "failed:security",
   "complete",
 ];
 
@@ -105,13 +125,27 @@ export function stalePrStateLabelNames(targetState: PrProcessingState): string[]
   return prStateLabelNames().filter((label) => label !== targetLabel);
 }
 
+export function isSecurityFailureText(text: string): boolean {
+  return /\b(security finding|security check|security scan|vulnerability|vulnerabilities|cve-\d{4}-\d+|cwe-\d+|codeql|snyk|trivy|mend|gosec|bandit|semgrep|secret scan|secrets? detected|vault radar|sbom|supply[- ]chain)\b/i.test(
+    text,
+  );
+}
+
+export function isComplianceFailureText(text: string): boolean {
+  return /\b(sox|compliance|soc2|hipaa|gdpr|dco|cla|signed-off-by|license check|policy check|governance|audit trail|change[- ]management|jira tracking|associated jira|release[- ]label)\b/i.test(
+    text,
+  );
+}
+
 export interface PrAgentStateDecisionLike {
   success?: boolean;
-  failure_state?: "blocked" | "failed" | null;
+  failure_state?: "blocked" | "failed" | "failed:compliance" | "failed:security" | null;
 }
 
 export function prStateFromAgentDecision(decision: PrAgentStateDecisionLike): PrProcessingState {
   if (decision.success) return "complete";
+  if (decision.failure_state === "failed:security") return "failed:security";
+  if (decision.failure_state === "failed:compliance") return "failed:compliance";
   if (decision.failure_state === "blocked") return "blocked";
   return "ready";
 }

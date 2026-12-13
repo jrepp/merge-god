@@ -28,6 +28,8 @@
         "merge:embarked",
         "merge:blocked",
         "merge:failed",
+        "failed:compliance",
+        "failed:security",
         "merge:complete",
         "remediation:observe-only",
         "remediation:validate-only",
@@ -85,6 +87,8 @@
         "merge:embarked",
         "merge:blocked",
         "merge:failed",
+        "failed:compliance",
+        "failed:security",
         "merge:complete",
         "remediation:observe-only",
         "remediation:validate-only",
@@ -139,12 +143,12 @@
       },
       {
         "id": "state",
-        "labels": ["merge:ready", "merge:processing", "merge:embarked", "merge:blocked", "merge:failed", "merge:complete"],
+        "labels": ["merge:ready", "merge:processing", "merge:embarked", "merge:blocked", "merge:failed", "failed:compliance", "failed:security", "merge:complete"],
         "direction": "automation-output",
         "written_by": "merge-god",
         "applies_to": "pull_request",
         "cardinality": "exactly one per PR at all times; automation adds the target then removes all others",
-        "active_states": ["processing", "embarked", "blocked", "failed", "complete"],
+        "active_states": ["processing", "embarked", "blocked", "failed", "failed:compliance", "failed:security", "complete"],
         "active_state_behavior": "an active state label is a re-entry lock: discovery skips the PR until a human or tool clears it (merge:ready is not active and does not block)",
         "transitions": {
           "merge:ready": "initial/retry state; also restored when a run fails without a human-blocker signal",
@@ -152,9 +156,11 @@
           "merge:embarked": "set when the PR joins a grouped embark cohort",
           "merge:blocked": "set on user decline, empty PR details, read-only remediation runtime, or failure text matching blocked/need/manual/human/approval/permission/credential/rate-limit signals",
           "merge:failed": "set when a run fails without a human-blocker signal",
+          "failed:compliance": "set when failing SOX, compliance, audit, license, DCO/CLA, or governance policy checks block landing",
+          "failed:security": "set when failing security, vulnerability, secret-scanning, or supply-chain checks block landing",
           "merge:complete": "set on agent success plus a verified merge, or when duplicate analysis confirms the PR already landed"
         },
-        "retry_rule": "clear the terminal state label (merge:blocked, merge:failed, merge:complete) to let merge-god retry a PR"
+        "retry_rule": "clear the terminal state label (merge:blocked, merge:failed, failed:compliance, failed:security, merge:complete) to let merge-god retry a PR"
       },
       {
         "id": "remediation",

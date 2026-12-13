@@ -45,6 +45,16 @@
     "description": "merge-god processing failed"
   },
   {
+    "name": "failed:compliance",
+    "color": "9f1239",
+    "description": "merge-god detected failing compliance, SOX, audit, or governance policy checks"
+  },
+  {
+    "name": "failed:security",
+    "color": "881337",
+    "description": "merge-god detected failing security, vulnerability, or secret-scanning checks"
+  },
+  {
     "name": "merge:complete",
     "color": "115e59",
     "description": "merge-god completed processing for this PR"

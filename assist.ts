@@ -91,7 +91,7 @@ export function classifyTrickyPr(pr: PullRequest): { reasons: TrickyPrReason[]; 
   const stateLabel = activePrStateLabel(pr.labels ?? []);
   const failedChecks = pr.ci_checks.filter((c) => c.status === "failure");
 
-  if (stateLabel === "merge:failed") {
+  if (stateLabel === "merge:failed" || stateLabel === "failed:security" || stateLabel === "failed:compliance") {
     reasons.push("merge_failed");
     score += 100;
   } else if (stateLabel === "merge:blocked") {

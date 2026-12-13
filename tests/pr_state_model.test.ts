@@ -23,14 +23,20 @@ describe("PR state model", () => {
       "merge:embarked",
       "merge:blocked",
       "merge:failed",
+      "failed:compliance",
+      "failed:security",
       "merge:complete",
     ]);
   });
 
   test("recognizes state labels and active skip labels case-insensitively", () => {
     assert.equal(isPrStateLabel(" MERGE:READY "), true);
+    assert.equal(isPrStateLabel("failed:compliance"), true);
+    assert.equal(isPrStateLabel("failed:security"), true);
     assert.equal(isPrStateLabel("for-landing"), false);
     assert.equal(activePrStateLabel(["for-landing", " MERGE:BLOCKED "]), "merge:blocked");
+    assert.equal(activePrStateLabel(["for-landing", "FAILED:COMPLIANCE"]), "failed:compliance");
+    assert.equal(activePrStateLabel(["for-landing", "FAILED:SECURITY"]), "failed:security");
     assert.equal(activePrStateLabel(["merge:ready", "for-review"]), null);
   });
 
@@ -40,6 +46,8 @@ describe("PR state model", () => {
       "merge:processing",
       "merge:embarked",
       "merge:failed",
+      "failed:compliance",
+      "failed:security",
       "merge:complete",
     ]);
   });
@@ -47,6 +55,8 @@ describe("PR state model", () => {
   test("maps agent decisions to labels that keep retryable gate failures processable", () => {
     assert.equal(prStateFromAgentDecision({ success: true, failure_state: "failed" }), "complete");
     assert.equal(prStateFromAgentDecision({ success: false, failure_state: "blocked" }), "blocked");
+    assert.equal(prStateFromAgentDecision({ success: false, failure_state: "failed:compliance" }), "failed:compliance");
+    assert.equal(prStateFromAgentDecision({ success: false, failure_state: "failed:security" }), "failed:security");
     assert.equal(prStateFromAgentDecision({ success: false, failure_state: "failed" }), "ready");
     assert.equal(prStateFromAgentDecision({ success: false, failure_state: null }), "ready");
   });

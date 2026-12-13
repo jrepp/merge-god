@@ -22,11 +22,15 @@ import {
   type ProcessingHistorySummaryRow,
 } from "./app_store";
 
+import { isComplianceFailureText, isSecurityFailureText } from "./pr_state";
+
 export type FailureCategory =
   | "process_terminated_sigterm"
   | "merge_strategy_mismatch"
   | "missing_human_approval"
   | "unmerged_after_success"
+  | "security_failure"
+  | "compliance_failure"
   | "missing_mg_complete"
   | "timeout_or_stall"
   | "ci_or_test_failure"
@@ -95,6 +99,8 @@ export function classifyFailureCategory(errorMessage: string | null | undefined)
   if (msg.includes("pr is open and unmerged") || msg.includes("pr remains open")) {
     return "unmerged_after_success";
   }
+  if (isSecurityFailureText(msg)) return "security_failure";
+  if (isComplianceFailureText(msg)) return "compliance_failure";
   if (msg.includes("mg_complete") || msg.includes("without reporting")) return "missing_mg_complete";
   if (msg.includes("timeout") || msg.includes("timed out") || msg.includes("stall") || msg.includes("budget")) {
     return "timeout_or_stall";
@@ -177,6 +183,30 @@ function recommendationsForCategory(
         ],
         queueTuning: [
           `Inspect branch protection / required checks on ${repoName} to see why post-agent merge was rejected.`,
+        ],
+      };
+    case "security_failure":
+      return {
+        validations: [
+          "Expose a fast local security/SAST check command (e.g. gosec/trivy/secret-scan) so PRs failing security gates can be reproduced and fixed locally.",
+        ],
+        commandments: [
+          "Never suppress or bypass security scanner findings without maintainer sign-off; label `failed:security` and report the exact CVE/finding in mg_complete.",
+        ],
+        queueTuning: [
+          `PRs hitting security findings on ${repoName} are automatically labeled \`failed:security\` for prioritized security triage.`,
+        ],
+      };
+    case "compliance_failure":
+      return {
+        validations: [
+          "Document required SOX / compliance PR metadata (tracking ticket link, release labels, DCO sign-off, audit checks) in PR templates so compliance checks pass on first submission.",
+        ],
+        commandments: [
+          "Do not fabricate Jira/tracking links or compliance attestations; label `failed:compliance` and name the missing compliance requirement in mg_complete.",
+        ],
+        queueTuning: [
+          `PRs failing SOX/compliance gates on ${repoName} are automatically labeled \`failed:compliance\` to avoid wasteful retries.`,
         ],
       };
     case "missing_mg_complete":
