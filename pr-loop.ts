@@ -2230,7 +2230,6 @@ export async function processPr(
   try {
     const startedAt = Date.now();
     const agentExecution = await executeAgent(workItem, process.cwd(), {
-      timeout: 3600,
       gitObserver: createGitOpsObserver(),
       agentObserver: createAgentObservationObserver(),
       progressObserver: (progress) => logJson("agent_progress", { pr_number: prNumber, ...progress }),
@@ -2605,7 +2604,6 @@ export async function processIssue(
   };
 
   const agentExecution = await executeAgent(workItem, process.cwd(), {
-    timeout: 3600,
     gitObserver: createGitOpsObserver(),
     agentObserver: createAgentObservationObserver(),
     startupObserver: (startup) => logJson("pi_startup", { issue_number: issueNumber, ...startup }),
