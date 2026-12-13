@@ -70,6 +70,7 @@ describe("dashboard runtime + HTTP/SSE server", () => {
     mkdirSync(uiDir, { recursive: true });
     writeFileSync(path.join(uiDir, "index.html"), "<!doctype html><html><body>dashboard-ui</body></html>");
 
+    writeFileSync(path.join(uiDir, "sanctum.webp"), "sample");
     const controller = new DashboardController({
       configPath,
       scriptPath,
@@ -103,6 +104,9 @@ describe("dashboard runtime + HTTP/SSE server", () => {
       const indexRes = await fetch(`${server.url}/`);
       assert.equal(indexRes.status, 200);
       assert.match(await indexRes.text(), /dashboard-ui/);
+      const artRes = await fetch(`${server.url}/sanctum.webp`);
+      assert.equal(artRes.headers.get("content-type"), "image/webp");
+      assert.equal(await artRes.text(), "sample");
 
       // Origin guard on POST
       const forbiddenRes = await fetch(`${server.url}/api/refresh`, {

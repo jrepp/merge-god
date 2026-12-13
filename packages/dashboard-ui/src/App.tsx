@@ -1,7 +1,4 @@
-import {
-  Bell, Bot, ChartNoAxesColumn, CircleCheck, FolderGit2, GitPullRequest,
-  LayoutDashboard, ListOrdered, Pause, Play, RefreshCw, type LucideIcon,
-} from "lucide-react";
+import { Activity, Pause, Play, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useDashboardStream } from "./hooks/useDashboardStream";
 import { buildPath, useDashboardRoute, type PageId } from "./hooks/useRoute";
@@ -15,7 +12,9 @@ import { AgentActivityView } from "./components/AgentActivityView";
 import { AlertsPage, isProblemPriority } from "./components/AlertsPage";
 import { AnalysisPage } from "./components/AnalysisPage";
 import { DecreesPage } from "./components/DecreesPage";
-import { MergeTridentMark, OrnateFrame } from "./components/SacredSigil";
+import { OrnateFrame } from "./components/SacredSigil";
+
+const seal = new URL("../../../site/public/favicon.svg", import.meta.url).href;
 
 export function App() {
   const {
@@ -58,6 +57,7 @@ export function App() {
 
   return (
     <div className="min-h-screen bg-[var(--color-bg)] text-[var(--color-text)]">
+      <link rel="icon" type="image/svg+xml" href={seal} />
       <header className="z-20 border-b border-[var(--color-border)] bg-[var(--color-bg)]/95 backdrop-blur-md md:sticky md:top-0">
         <div className="mx-auto max-w-7xl px-4 sm:px-6">
           <div className="flex flex-wrap items-center justify-between gap-3 py-3">
@@ -66,8 +66,8 @@ export function App() {
                 e.preventDefault();
                 navigate("sanctum");
               }}>
-                <MergeTridentMark size={40} />
-                <h1 className="font-display text-lg font-bold tracking-wider text-[var(--color-primary-bright)]">Merge-God</h1>
+                <img src={seal} width={40} height={40} alt="" />
+                <h1 className="font-display text-xl font-bold tracking-wider uppercase mg-chiseled-gold">Merge-God</h1>
               </a>
               <StreamPill status={status} />
               {snapshot && <span className="hidden font-mono text-xs text-[var(--color-text-subtle)] lg:inline">Up {formatUptime(uptimeMs)}</span>}
@@ -75,7 +75,7 @@ export function App() {
             <div className="flex w-full items-center justify-between gap-2 sm:w-auto">
               {snapshot?.worker_pool && (
                 <div
-                  className="flex items-center rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)] px-1 font-mono text-xs sm:gap-1 sm:px-2"
+                  className="flex items-center gap-1 font-mono text-xs sm:gap-2"
                   title={`Active workers: ${snapshot.worker_pool.active_workers} / Target: ${snapshot.worker_pool.target_workers}`}
                 >
                   <span className="text-[var(--color-text-muted)]">Workers</span>
@@ -83,7 +83,7 @@ export function App() {
                     type="button"
                     disabled={snapshot.worker_pool.target_workers <= 0}
                     onClick={() => void setWorkers(Math.max(0, snapshot.worker_pool!.target_workers - 1))}
-                    className="size-8 text-[var(--color-text-muted)] hover:text-[var(--color-primary-bright)] disabled:opacity-35"
+                    className="sanctum-btn size-8 text-sm"
                     aria-label="Decrease workers"
                   >
                     −
@@ -95,7 +95,7 @@ export function App() {
                     type="button"
                     disabled={snapshot.worker_pool.target_workers >= snapshot.worker_pool.max_workers}
                     onClick={() => void setWorkers(snapshot.worker_pool!.target_workers + 1)}
-                    className="size-8 text-[var(--color-text-muted)] hover:text-[var(--color-primary-bright)] disabled:opacity-35"
+                    className="sanctum-btn size-8 text-sm"
                     aria-label="Increase workers"
                   >
                     +
@@ -123,8 +123,8 @@ export function App() {
               </button>
             </div>
           </div>
-          <nav aria-label="Dashboard" className="grid grid-cols-4 gap-x-1 md:flex md:flex-wrap md:gap-x-4 lg:gap-x-5">
-            {pages.map(({ page, label, icon: Icon }) => {
+          <nav aria-label="Dashboard" className="grid grid-cols-4 gap-1 pb-2 md:grid-cols-8">
+            {pages.map(({ page, label, name }) => {
               const count = page === "alerts" ? problemAlertCount : page === "decrees" ? pendingCount : 0;
               return (
                 <a
@@ -136,11 +136,17 @@ export function App() {
                     e.preventDefault();
                     navigate(page);
                   }}
-                  className="flex flex-wrap items-center justify-center gap-1 border-b-2 border-transparent py-2 text-xs sm:gap-2 sm:py-3 sm:text-sm font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] focus-visible:-outline-offset-2 aria-[current=page]:border-[var(--color-primary)] aria-[current=page]:text-[var(--color-primary-bright)]"
+                  className="sanctum-tab"
+                  aria-label={`${name} · ${label}${count ? ` (${count})` : ""}`}
                 >
-                  <Icon size={16} aria-hidden="true" className="hidden lg:block" />
-                  {page === "sectors" ? <><span className="sm:hidden">Repos</span><span className="hidden sm:inline">{label}</span></> : label}
-                  {count > 0 && <span className="rounded-full text-xs text-[var(--color-red)] sm:bg-[var(--color-red)]/15 sm:px-2">{count}</span>}
+                  <span className="relic-icon" data-page={page} aria-hidden="true" />
+                  <span>
+                    <span className="block font-display font-bold">{name}</span>
+                    <span className="block text-xs text-[var(--color-text-muted)]">
+                      {page === "sectors" ? <><span className="lg:hidden">Repos</span><span className="hidden lg:inline">{label}</span></> : label}
+                    </span>
+                  </span>
+                  {count > 0 && <span className="tab-count">{count}</span>}
                 </a>
               );
             })}
@@ -158,10 +164,10 @@ export function App() {
         {!snapshot ? (
           <OrnateFrame className="py-20 text-center">
             <div className="mx-auto mb-3 flex justify-center">
-              <MergeTridentMark size={56} />
+              <img src={seal} width={56} height={56} alt="" />
             </div>
             <p className="text-sm font-semibold">
-              Connecting to the dashboard…
+              Opening conduit to the Sanctum…
             </p>
             <p className="mt-1 font-mono text-xs text-[var(--color-text-subtle)]">Waiting for repository data</p>
           </OrnateFrame>
@@ -176,6 +182,7 @@ export function App() {
 
             {route.page === "sanctum" && (
               <SanctumOverviewPage
+                live={status === "connected"}
                 nowMs={nowMs}
                 snapshot={snapshot}
                 onNavigate={navigate}
@@ -248,15 +255,15 @@ export function App() {
   );
 }
 
-const pages: { page: PageId; label: string; icon: LucideIcon }[] = [
-  { page: "sanctum", label: "Overview", icon: LayoutDashboard },
-  { page: "sectors", label: "Repositories", icon: FolderGit2 },
-  { page: "ledger", label: "Queue", icon: ListOrdered },
-  { page: "vaults", label: "PR details", icon: GitPullRequest },
-  { page: "acolytes", label: "Agents", icon: Bot },
-  { page: "alerts", label: "Alerts", icon: Bell },
-  { page: "analysis", label: "Analysis", icon: ChartNoAxesColumn },
-  { page: "decrees", label: "Approvals", icon: CircleCheck },
+const pages: { page: PageId; name: string; label: string }[] = [
+  { page: "sanctum", name: "Sanctum", label: "Overview" },
+  { page: "sectors", name: "Sectors", label: "Repositories" },
+  { page: "ledger", name: "Ledger", label: "Queue" },
+  { page: "vaults", name: "Vaults", label: "PR details" },
+  { page: "acolytes", name: "Acolytes", label: "Agents" },
+  { page: "alerts", name: "Alerts", label: "Notices" },
+  { page: "analysis", name: "Analysis", label: "Failures" },
+  { page: "decrees", name: "Decrees", label: "Approvals" },
 ];
 
 function StreamPill({ status }: { status: "connecting" | "connected" | "reconnecting" | "paused" }) {
@@ -269,7 +276,7 @@ function StreamPill({ status }: { status: "connecting" | "connected" | "reconnec
 
   return (
     <span role="status" className={`inline-flex items-center gap-2 text-xs font-medium ${color}`}>
-      <span className="h-2 w-2 rounded-full bg-current" />
+      {status === "paused" ? <Pause size={16} aria-hidden="true" /> : <Activity size={16} aria-hidden="true" />}
       {label}
     </span>
   );

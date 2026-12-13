@@ -1,7 +1,7 @@
 # merge-god
 
 <p align="center">
-  <img src="site/public/merge-god.png" alt="merge-god — the multi-repo PR processing dashboard" width="640" />
+  <img src="site/public/merge-god.png" alt="Merge-God wielding the golden three-branch sigil" width="640" />
 </p>
 
 > Automated PR processing and merging powered by AI agents. Loop over open PRs

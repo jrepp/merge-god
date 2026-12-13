@@ -67,8 +67,8 @@ export function QueueTable({ priorityWork, nowMs, onSelectRepo }: Omit<LedgerPag
     </p>
   ) : (
     <div className="@container">
-      <table className="block w-full text-left text-sm @2xl:table">
-        <thead className="sr-only border-b @2xl:not-sr-only border-[var(--color-border)] text-xs text-[var(--color-primary)]">
+      <table className="ledger block w-full text-left text-sm @2xl:table">
+        <thead className="sr-only border-b @2xl:not-sr-only border-[var(--color-border)] font-display tracking-wide text-[var(--color-primary)]">
           <tr>
             <th className="pb-3 pr-3">Repository</th>
             <th className="pb-3 pr-3">State</th>
@@ -83,23 +83,26 @@ export function QueueTable({ priorityWork, nowMs, onSelectRepo }: Omit<LedgerPag
             <tr
               key={item.repo_name}
               onClick={() => onSelectRepo(item.repo_name)}
-              className="flex cursor-pointer flex-wrap items-center gap-x-3 gap-y-2 py-3 transition @2xl:table-row hover:bg-[var(--color-surface-2)]/70"
+              data-problem={item.is_problem}
+              className="grid cursor-pointer items-center gap-x-3 gap-y-2 py-3 transition @2xl:table-row hover:bg-[var(--color-surface-2)]/70"
             >
-              <td className="w-full font-mono @2xl:w-auto @2xl:py-3 @2xl:pr-3 font-medium text-[var(--color-text)]">
-                <button type="button" className="text-left text-[var(--color-primary-bright)] hover:underline" onClick={(event) => {
+              <td className="col-span-2 min-w-0 @2xl:max-w-xs @2xl:py-3 @2xl:pr-3">
+                <button type="button" className="text-left text-base font-semibold text-[var(--color-primary-bright)] hover:underline" onClick={(event) => {
                   event.stopPropagation();
                   onSelectRepo(item.repo_name);
-                }}>{item.repo_name}</button>
+                }}>
+                  <RepositoryName name={item.repo_name} />
+                </button>
               </td>
               <td className="whitespace-nowrap @2xl:py-3 @2xl:pr-3">
                 <StatusBadge statusKey={item.status_key} />
               </td>
-              <td className="@2xl:py-3 @2xl:pr-3 text-xs text-[var(--color-text-muted)]">{workLabel(item.work)}</td>
-              <td className="whitespace-nowrap @2xl:py-3 @2xl:pr-3 text-xs text-[var(--color-primary-bright)]">{item.pr}</td>
-              <td className="ml-auto whitespace-nowrap @2xl:py-3 @2xl:pr-3 text-xs text-[var(--color-text-subtle)]">
+              <td className="@2xl:py-3 @2xl:pr-3 text-[var(--color-text-muted)]">{workLabel(item.work)}</td>
+              <td className="whitespace-nowrap @2xl:py-3 @2xl:pr-3 text-[var(--color-primary-bright)]">{item.pr}</td>
+              <td className="col-start-3 row-start-1 justify-self-end whitespace-nowrap font-mono text-xs @2xl:py-3 @2xl:pr-3 text-[var(--color-text-subtle)]">
                 {formatAge(item.last_update, nowMs)}
               </td>
-              <td className="w-full @2xl:w-auto @2xl:max-w-xs @2xl:py-3 text-xs text-[var(--color-text-muted)]">
+              <td className="col-span-full @2xl:max-w-xs @2xl:py-3 text-[var(--color-text-muted)]">
                 <span className="line-clamp-2" title={item.signal}>{item.signal}</span>
               </td>
             </tr>
@@ -107,6 +110,16 @@ export function QueueTable({ priorityWork, nowMs, onSelectRepo }: Omit<LedgerPag
         </tbody>
       </table>
     </div>
+  );
+}
+
+function RepositoryName({ name }: { name: string }) {
+  const split = name.lastIndexOf("/") + 1;
+  return (
+    <>
+      <span className="font-normal text-[var(--color-text-muted)]">{name.slice(0, split)}</span>
+      {name.slice(split)}
+    </>
   );
 }
 

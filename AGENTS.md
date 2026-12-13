@@ -17,6 +17,26 @@ Python; no application `.py` sources remain. GitHub integration lives in the
 dedicated `@merge-god/github-sync` workspace package
 (`packages/github-sync/`).
 
+## Preserve the personality of merge-god
+
+**The fantasy is part of the product.** The queue is tired. The Merge-God
+is commanding, focused and impossibly powerful. Keep the deity heroic even
+in a loading or idle state. The humor comes from bringing that much power
+to routine PR work. Make the hundredth merge feel rewarding.
+
+Before changing the dashboard, site, artwork or copy, read
+[the web design guide](docs/web-design.md) and look at the existing Sanctum.
+Use [the original cover](site/public/merge-god.png) as the visual reference.
+Aim for Blizzard-level craft in original artwork, controls and feedback, with
+a touch of '80s rock and roll. Push proportions and use bold shapes that taper
+to hairlines. Concentrate texture where the light catches an edge. Leave the
+rest quiet. Preserve the dry voice, tactile controls and named places.
+Pair the names with plain descriptions and keep actions and failures explicit.
+
+Review UI changes at actual desktop and phone sizes. Check the quiet moments
+as well as active work, success, blocked work and reduced motion. Ask what
+would still identify this as merge-god if you covered the wordmark.
+
 ## Context map
 
 ```text

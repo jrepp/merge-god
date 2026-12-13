@@ -1,14 +1,13 @@
-<svg width="32" height="32" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
   <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="32" y2="32" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#94692f" />
-      <stop offset="0.5" stop-color="#d3a960" />
-      <stop offset="1" stop-color="#f3ce68" />
+    <linearGradient id="gold" x1=".2" x2=".65" y2="1">
+      <stop stop-color="#fff2b6"/>
+      <stop offset=".42" stop-color="#ffbb42"/>
+      <stop offset=".68" stop-color="#fff3bb"/>
+      <stop offset="1" stop-color="#ad5f17"/>
     </linearGradient>
   </defs>
-  <rect width="32" height="32" rx="8" fill="url(#g)" fill-opacity="0.18" />
-  <rect width="32" height="32" rx="8" stroke="url(#g)" stroke-opacity="0.6" stroke-width="1.5" />
-  <path d="M9 8v6.5a4 4 0 0 0 4 4h6a4 4 0 0 1 4 4V24" stroke="url(#g)" stroke-width="2.4" stroke-linecap="round" />
-  <circle cx="9" cy="6" r="2.6" fill="url(#g)" />
-  <circle cx="23" cy="26" r="2.6" fill="url(#g)" />
+  <path fill="#0c1116" stroke="url(#gold)" stroke-width="2" d="M24 2 44 13V34L24 46 4 34V13Z"/>
+  <path fill="url(#gold)" d="M24 6 31 16 26 14V26L33 21V18L30 19 35 11 41 20 37 18V23L26 32V39L24 43 22 39V32L11 23V18L7 20 13 11 18 19 15 18V21L22 26V14L17 16Z"/>
+  <path fill="#fff4c7" d="M24 6V41L22 32V14L17 16ZM13 11V22L22 30 11 23V18L7 20ZM35 11V22L26 30 33 21V18L30 19Z"/>
 </svg>

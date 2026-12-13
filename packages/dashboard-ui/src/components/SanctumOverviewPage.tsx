@@ -1,24 +1,26 @@
-import { ArrowUpRight, Bot, GitPullRequest, ListChecks } from "lucide-react";
+import { ArrowUpRight } from "lucide-react";
 import { QueueTable } from "./LedgerPage";
 import { formatAge, formatElapsed } from "../lib/format";
 import { isProblemPriority } from "./AlertsPage";
 import { useState } from "react";
 import type { DashboardSnapshot } from "../types";
 import type { PageId } from "../hooks/useRoute";
-import { OrnateFrame, ReadinessDial } from "./SacredSigil";
+import { OrnateFrame, SanctumAstrolabe } from "./SacredSigil";
 import { LabelPill } from "./LabelPill";
 
 interface SanctumOverviewPageProps {
   snapshot: DashboardSnapshot;
+  live?: boolean;
   nowMs: number;
   onNavigate: (page: PageId, repoName?: string | null) => void;
   onRestartRepo?: (repoName: string) => Promise<void>;
 }
 
-export function SanctumOverviewPage({ snapshot, nowMs, onNavigate, onRestartRepo }: SanctumOverviewPageProps) {
+export function SanctumOverviewPage({ live = true, snapshot, nowMs, onNavigate, onRestartRepo }: SanctumOverviewPageProps) {
   const { fleet, repos } = snapshot;
   const [restartingRepo, setRestartingRepo] = useState<string | null>(null);
   const [runningEval, setRunningEval] = useState(false);
+  const active = fleet.active_repos > 0 || fleet.active_agents > 0 || fleet.active_workflows > 0;
   const queuedTotal = fleet.review_queue + fleet.landing_queue;
   const activeRuns = repos.filter((r) => r.processing_pr !== null || r.agent_running);
   const workerProfiles = snapshot.worker_pool?.profiles ?? [];
@@ -58,40 +60,50 @@ export function SanctumOverviewPage({ snapshot, nowMs, onNavigate, onRestartRepo
 
   return (
     <div className="space-y-5">
-      <section className="sanctum-panel overview" aria-label="Merge queue overview">
-        <div className="grid items-center gap-5 p-4 sm:p-5 md:grid-cols-2 xl:grid-cols-4">
-          <div className="flex flex-wrap items-center justify-center gap-4 md:col-span-2 xl:col-span-1">
-            <ReadinessDial readiness={fleet.total_repos ? fleet.readiness : null} />
-            <div className="text-sm text-[var(--color-text-muted)]">
-              <h2 className="font-semibold text-[var(--color-text)]">Repositories</h2>
-              <div className="mt-2">{fleet.total_repos} enabled</div>
-              <div>{fleet.active_repos} active</div>
-              <div>{fleet.loaded_states} loaded</div>
-            </div>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-3 md:col-span-2 xl:col-span-3">
-            <MetricLink label="Queued PRs" value={queuedTotal} icon={GitPullRequest} onClick={() => onNavigate("ledger")}>
-              {fleet.review_queue} for-review · {fleet.landing_queue} for-landing
-            </MetricLink>
-            <MetricLink label="Active agents" value={fleet.active_agents} icon={Bot} onClick={() => onNavigate("acolytes", activeRuns.find((repo) => repo.agent_running)?.name)}>
-              {fleet.active_workflows} active {fleet.active_workflows === 1 ? "workflow" : "workflows"}
-            </MetricLink>
-            <MetricLink label="Success rate" value={fleet.success_rate === null ? "—" : `${fleet.success_rate}%`} icon={ListChecks} onClick={() => onNavigate("analysis")}>
-              {fleet.prs_processed ? `${fleet.prs_processed} processed · ${fleet.successes} passed · ${fleet.failures} failed` : "No completed runs yet"}
-            </MetricLink>
-          </div>
-        </div>
-        <div className="flex flex-wrap gap-x-6 gap-y-2 border-t border-[var(--color-border)] px-5 py-4 text-sm text-[var(--color-text-muted)]">
-          <button type="button" className={fleet.problems ? "text-[var(--color-red)] hover:underline" : "hover:underline"} onClick={() => onNavigate("sectors")}>
-            Needs attention <strong>{fleet.problems}</strong>
+      <section className="sanctum-panel overview" aria-label="Sanctum of the Merge">
+        <div className="altar">
+          <button
+            type="button"
+            className="altar-center"
+            onClick={() => onNavigate("sectors")}
+            aria-label={fleet.total_repos ? `Inspect repositories · Readiness ${fleet.readiness}%` : "Inspect repositories · Readiness unavailable"}
+          >
+            <SanctumAstrolabe
+              readiness={fleet.total_repos ? fleet.readiness : null}
+              active={live && active}
+              successes={fleet.successes}
+              live={live}
+            />
+            <span className="ritual-state">
+              {live ? active ? "Ritual active" : "Sanctum still" : "Awaiting updates"}
+            </span>
+            <span className="inspect">Inspect repositories →</span>
           </button>
-          <span className={fleet.failing_ci ? "text-[var(--color-red)]" : ""}>Failing CI <strong>{fleet.failing_ci}</strong></span>
-          <span>Blocked workflows <strong>{fleet.workflow_blocked}</strong></span>
-          <span>Branches out of sync <strong>{fleet.sync_debt}</strong></span>
-          <span>Untagged PRs skipped <strong>{fleet.skipped_queue}</strong></span>
-          <button type="button" className="ml-auto inline-flex items-center gap-1 text-[var(--color-primary-bright)] hover:underline" onClick={() => onNavigate("decrees")}>
-            Approvals ({fleet.confirmations}) <ArrowUpRight size={16} />
-          </button>
+          <div className="altar-wing lg:order-first">
+            <h2>Covenant fleet</h2>
+            <AltarRow label="Repositories" value={fleet.total_repos} onClick={() => onNavigate("sectors")} />
+            <AltarRow label="Active / loaded" value={`${fleet.active_repos} / ${fleet.loaded_states}`} />
+            <AltarRow label="Active agents" value={fleet.active_agents} onClick={() => onNavigate("acolytes", activeRuns.find((repo) => repo.agent_running)?.name)} />
+            <AltarRow label="Active workflows" value={fleet.active_workflows} />
+            <h2>Tribute queues</h2>
+            <AltarRow label="Queued PRs" value={queuedTotal} onClick={() => onNavigate("ledger")} />
+            <AltarRow label="for-review" value={fleet.review_queue} />
+            <AltarRow label="for-landing" value={fleet.landing_queue} />
+            <AltarRow label="Untagged PRs skipped" value={fleet.skipped_queue} />
+          </div>
+          <div className="altar-wing">
+            <h2>Omens &amp; afflictions</h2>
+            <AltarRow label="Needs attention" value={fleet.problems} warn onClick={() => onNavigate("sectors")} />
+            <AltarRow label="Failing CI" value={fleet.failing_ci} warn />
+            <AltarRow label="Blocked workflows" value={fleet.workflow_blocked} warn />
+            <AltarRow label="Branches out of sync" value={fleet.sync_debt} warn />
+            <AltarRow label="Approvals" value={fleet.confirmations} warn onClick={() => onNavigate("decrees")} />
+            <h2>Completed rites</h2>
+            <AltarRow label="PRs processed" value={fleet.prs_processed} />
+            <AltarRow label="Passed / failed" value={`${fleet.successes} / ${fleet.failures}`} />
+            <AltarRow label="Success rate" value={fleet.success_rate === null ? "—" : `${fleet.success_rate}%`} onClick={() => onNavigate("analysis")} />
+            {!fleet.prs_processed && <p className="text-xs text-[var(--color-text-muted)]">No completed runs yet</p>}
+          </div>
         </div>
       </section>
 
@@ -138,7 +150,7 @@ export function SanctumOverviewPage({ snapshot, nowMs, onNavigate, onRestartRepo
 
       {activeRuns.length > 0 && (
         <OrnateFrame
-          title={`Active runs (${activeRuns.length})`}
+          title={`Active acolytes (${activeRuns.length})`}
         >
           <div className="divide-y divide-[var(--color-border)]/50">
             {activeRuns.map((repo) => {
@@ -148,6 +160,7 @@ export function SanctumOverviewPage({ snapshot, nowMs, onNavigate, onRestartRepo
                   key={repo.name}
                   className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"
                 >
+                  <span className="relic-icon hidden sm:block" data-page="acolytes" aria-hidden="true" />
                   <div className="min-w-0 flex-1 basis-64">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono text-sm font-semibold text-[var(--color-primary-bright)]">
@@ -211,7 +224,7 @@ export function SanctumOverviewPage({ snapshot, nowMs, onNavigate, onRestartRepo
       )}
 
       <OrnateFrame
-        title="Queue by repository"
+        title="Priority ledger"
         right={
           <button type="button" onClick={() => onNavigate("ledger")} className="sanctum-btn px-3 text-xs">
             View full queue <ArrowUpRight size={14} />
@@ -337,22 +350,20 @@ export function SanctumOverviewPage({ snapshot, nowMs, onNavigate, onRestartRepo
   );
 }
 
-function MetricLink({ label, value, icon: Icon, onClick, children }: {
+function AltarRow({ label, value, warn, onClick }: {
   label: string;
   value: number | string;
-  icon: typeof Bot;
-  onClick: () => void;
-  children: React.ReactNode;
+  warn?: boolean;
+  onClick?: () => void;
 }) {
-  return (
-    <button type="button" onClick={onClick} className="sanctum-relic flex flex-col items-start gap-2 p-4 text-left">
-      <span className="flex w-full items-center gap-2 text-sm font-medium">
-        <Icon size={16} className="text-[var(--color-primary)]" />
-        {label}
-        <ArrowUpRight size={16} className="ml-auto text-[var(--color-text-subtle)]" />
-      </span>
-      <span className="text-2xl font-semibold tracking-tight">{value}</span>
-      <span className="text-xs text-[var(--color-text-muted)]">{children}</span>
-    </button>
+  const contents = (
+    <>
+      {label}
+      {onClick && <ArrowUpRight size={14} aria-hidden="true" />}
+      <strong className={warn && value ? "ml-auto text-[var(--color-red)]" : "ml-auto"}>{value}</strong>
+    </>
   );
+  return onClick
+    ? <button type="button" onClick={onClick} className="altar-row">{contents}</button>
+    : <div className="altar-row">{contents}</div>;
 }

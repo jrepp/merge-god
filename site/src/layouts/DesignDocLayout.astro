@@ -91,7 +91,7 @@ const { title, status, created, updated, tags = [], editPath } = Astro.props;
       <hr class="design-rule" />
       <p class="design-edit">
         Review source:
-        <a href={`${repoUrl}/edit/main/${editPath}`} target="_blank" rel="noopener">
+        <a class="btn btn-small" href={`${repoUrl}/edit/main/${editPath}`} target="_blank" rel="noopener">
           Edit this RFC on GitHub ↗
         </a>
       </p>
@@ -239,6 +239,10 @@ const { title, status, created, updated, tags = [], editPath } = Astro.props;
   }
 
   .design-edit {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-3);
     font-size: 0.875rem;
     color: var(--color-text-subtle);
   }
