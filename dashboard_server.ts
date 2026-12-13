@@ -264,6 +264,14 @@ export async function startDashboardServer(
       return;
     }
 
+    if (method === "GET" && pathname === "/api/analysis") {
+      const parsedUrl = new URL(req.url ?? pathname, "http://127.0.0.1");
+      const limitRaw = parsedUrl.searchParams.get("limit");
+      const limit = limitRaw ? Number.parseInt(limitRaw, 10) : 200;
+      sendJson(res, 200, controller.getOnlineAnalysis(Number.isFinite(limit) ? limit : 200));
+      return;
+    }
+
     if (method === "POST" && pathname === "/api/workers") {
       let body: Record<string, unknown>;
       try {
