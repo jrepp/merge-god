@@ -28,6 +28,16 @@ repos:
       - id: markdownlint
         args: [--fix]
 
+  # Overtruss TypeScript architecture guardrails
+  - repo: local
+    hooks:
+      - id: overtruss-typescript
+        name: overtruss TypeScript architecture checks
+        entry: node scripts/run-overtruss-ts.mjs
+        language: system
+        pass_filenames: false
+        files: ^(?:.*\.(?:ts|tsx)|truss/typescript/.*\.json)$
+
 # TypeScript typecheck / unit tests run via `just ci` (tsc + node --test) and in
 # the dedicated CI workflow — they are intentionally NOT pre-commit hooks (too
 # slow for a commit hook). The Python linters (isort/ruff/mypy/bandit) were
