@@ -209,6 +209,7 @@ export async function startDashboardServer(
         ok: true,
         service: "merge-god-dashboard",
         uptime_ms: Math.max(0, Date.now() - controller.startTime.getTime()),
+        write_queue: controller.db?.appStore.getWriteQueueStats() ?? null,
       });
       return;
     }

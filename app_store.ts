@@ -13,6 +13,12 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import {
+  SerializedSqliteWriteQueue,
+  type SqliteWriteQueue,
+  type WriteQueueStats,
+  type WriteTxOptions,
+} from "./sqlite_write_queue";
+import {
   remediationModeAllowsMutation,
   resolveRemediationPolicy,
   type RemediationPolicyDecision,
@@ -136,6 +142,8 @@ function remediationBlockers(decision: RemediationPolicyDecision): JsonObject[] 
 export class AppStore {
   /** Path of the backing SQLite file. */
   readonly dbPath: string;
+  /** Dedicated transactional write queue for serialized/retried SQLite mutations. */
+  readonly writeQueue: SqliteWriteQueue<DatabaseSync>;
   private db: DatabaseSync;
 
   /**
@@ -159,7 +167,23 @@ export class AppStore {
     this.db.exec("PRAGMA cache_size = -64000;");
     this.db.exec("PRAGMA temp_store = MEMORY;");
     this.db.exec("PRAGMA wal_autocheckpoint = 1000;");
+    this.writeQueue = new SerializedSqliteWriteQueue<DatabaseSync>(this.db);
     this.initialize();
+  }
+
+  /** Enqueue an async transactional write through the dedicated write queue. */
+  enqueueWrite<T>(fn: (db: DatabaseSync) => T, opts?: WriteTxOptions): Promise<T> {
+    return this.writeQueue.enqueue(fn, opts);
+  }
+
+  /** Execute a synchronous transactional write with BEGIN IMMEDIATE + busy retry. */
+  runWriteTx<T>(fn: (db: DatabaseSync) => T, opts?: WriteTxOptions): T {
+    return this.writeQueue.runSync(fn, opts);
+  }
+
+  /** Return live telemetry for the SQLite transactional write queue. */
+  getWriteQueueStats(): WriteQueueStats {
+    return this.writeQueue.getStats();
   }
 
   /** Release the underlying database connection. */
@@ -3245,7 +3269,7 @@ export class AppStore {
     const channel = input.channel || "ntfy";
     const tags = Array.isArray(input.tags) ? input.tags.filter((t): t is string => typeof t === "string") : [];
     const delivered = Boolean(input.delivered);
-    const result = this.db.prepare(`
+    const result = this.runWriteTx((db) => db.prepare(`
       INSERT INTO notifications (
         repo_name, pr_number, issue_number, title, message, priority, tags,
         channel, delivered, status_code, error_message, created_at
@@ -3263,7 +3287,7 @@ export class AppStore {
       input.status_code ?? null,
       input.error_message ?? null,
       createdAt,
-    );
+    ), { label: "recordNotification" });
     return {
       id: Number(result.lastInsertRowid),
       repo_name: input.repo_name ?? null,
@@ -3335,20 +3359,22 @@ export class AppStore {
     created_at?: string;
   }): void {
     const createdAt = input.created_at ?? nowIso();
-    this.db.prepare(`
-      INSERT INTO model_attempts (
-        repo_name, pr_number, provider, model, success, duration_ms, error_message, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      input.repo_name,
-      input.pr_number ?? null,
-      input.provider,
-      input.model,
-      b2i(input.success),
-      Math.max(0, Math.round(input.duration_ms)),
-      input.error_message ?? null,
-      createdAt,
-    );
+    this.runWriteTx((db) => {
+      db.prepare(`
+        INSERT INTO model_attempts (
+          repo_name, pr_number, provider, model, success, duration_ms, error_message, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        input.repo_name,
+        input.pr_number ?? null,
+        input.provider,
+        input.model,
+        b2i(input.success),
+        Math.max(0, Math.round(input.duration_ms)),
+        input.error_message ?? null,
+        createdAt,
+      );
+    }, { label: "recordModelAttempt" });
   }
 
   listModelProviderMetrics(): ModelProviderMetric[] {
