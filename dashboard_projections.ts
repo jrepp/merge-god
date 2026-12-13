@@ -278,10 +278,14 @@ export interface ModelEvalRunSnapshot {
   created_at: string;
 }
 
+export type WorkerRunPattern = "failover" | "retry" | "side_by_side";
+
 export interface WorkerPoolSnapshot {
   target_workers: number;
   active_workers: number;
   max_workers: number;
+  run_pattern?: WorkerRunPattern;
+  retry_limit?: number;
   profiles?: WorkerProfileSnapshot[];
   metrics?: ModelProviderMetricSnapshot[];
   eval_runs?: ModelEvalRunSnapshot[];
