@@ -398,6 +398,19 @@ export async function requestConfirmation(
  *
  * Returns true if sent successfully, false otherwise.
  */
+export function shouldCircuitBreakChronicPr(
+  streak: { consecutive_failures: number; last_failed_at: string | null; last_error: string | null },
+  maxConsecutiveFailures = 3,
+  cooldownSeconds = 2 * 3600,
+  nowMs = Date.now(),
+): boolean {
+  if (streak.consecutive_failures < Math.max(1, maxConsecutiveFailures)) return false;
+  if (!streak.last_failed_at) return true;
+  const lastMs = Date.parse(streak.last_failed_at);
+  if (!Number.isFinite(lastMs)) return true;
+  return (nowMs - lastMs) < cooldownSeconds * 1000;
+}
+
 function parseNotificationRef(text: string, pattern: RegExp): number | null {
   const m = text.match(pattern);
   if (!m?.[1]) return null;
@@ -3167,6 +3180,29 @@ export async function main(): Promise<void> {
         if (prNumber) loopMetrics?.prEvent(prNumber, "skipped", "skipped");
         logJson("process_pr", { action: "skip_duplicate", pr_number: prNumber, mode });
         continue;
+      }
+
+      if (prNumber && appStore && repoName && !args.dryRun) {
+        const maxConsecutiveRaw = Number.parseInt(process.env["MERGE_GOD_MAX_CONSECUTIVE_PR_FAILURES"] ?? "3", 10);
+        const maxConsecutive = Number.isFinite(maxConsecutiveRaw) && maxConsecutiveRaw >= 1 ? maxConsecutiveRaw : 3;
+        const streak = appStore.getConsecutivePrFailures(repoName, prNumber, 6 * 3600);
+        if (shouldCircuitBreakChronicPr(streak, maxConsecutive)) {
+          loopMetrics?.prProcessed("skipped");
+          loopMetrics?.prEvent(prNumber, "skipped", "skipped");
+          logJson("process_pr", {
+            action: "circuit_breaker_skip",
+            pr_number: prNumber,
+            mode,
+            consecutive_failures: streak.consecutive_failures,
+            last_error: streak.last_error,
+          });
+          setPrStateLabel(
+            prNumber,
+            "blocked",
+            `Circuit breaker: ${streak.consecutive_failures} consecutive failures (${(streak.last_error ?? "unknown").slice(0, 100)})`,
+          );
+          continue;
+        }
       }
 
       if (prNumber) processingPrs.add(prNumber);

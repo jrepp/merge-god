@@ -23,6 +23,10 @@ import {
 } from "./app_store";
 
 export type FailureCategory =
+  | "process_terminated_sigterm"
+  | "merge_strategy_mismatch"
+  | "missing_human_approval"
+  | "unmerged_after_success"
   | "missing_mg_complete"
   | "timeout_or_stall"
   | "ci_or_test_failure"
@@ -69,6 +73,28 @@ export interface OnlineAnalysisReport {
 export function classifyFailureCategory(errorMessage: string | null | undefined): FailureCategory {
   const msg = (errorMessage ?? "").toLowerCase();
   if (!msg.trim()) return "unknown";
+  if (msg.includes("exited 143") || msg.includes("sigterm") || msg.includes("exited 137") || msg.includes("sigkill")) {
+    return "process_terminated_sigterm";
+  }
+  if (
+    msg.includes("allow_merge_commit=false") ||
+    msg.includes("merge commits are not allowed") ||
+    msg.includes("merge-commit strategy") ||
+    msg.includes("squash merges are not allowed")
+  ) {
+    return "merge_strategy_mismatch";
+  }
+  if (
+    msg.includes("review_required") ||
+    msg.includes("cannot self-approve") ||
+    msg.includes("code-owner approval") ||
+    msg.includes("owner action required")
+  ) {
+    return "missing_human_approval";
+  }
+  if (msg.includes("pr is open and unmerged") || msg.includes("pr remains open")) {
+    return "unmerged_after_success";
+  }
   if (msg.includes("mg_complete") || msg.includes("without reporting")) return "missing_mg_complete";
   if (msg.includes("timeout") || msg.includes("timed out") || msg.includes("stall") || msg.includes("budget")) {
     return "timeout_or_stall";
@@ -103,6 +129,56 @@ function recommendationsForCategory(
   queueTuning: string[];
 } {
   switch (category) {
+    case "process_terminated_sigterm":
+      return {
+        validations: [
+          "Provide a fast scoped test/lint command for changed packages so agent validation completes well inside the 15-minute runtime budget instead of hitting SIGTERM.",
+          "Split oversized dependency or refactor PRs into smaller independently verifiable PRs.",
+        ],
+        commandments: [
+          "Run only package-scoped tests/linters matching touched files; never run full-monorepo builds unless explicitly required.",
+          "Commit incremental progress early and call mg_complete before approaching the agent time budget.",
+        ],
+        queueTuning: [
+          `Chronic-PR circuit breaker will automatically cool down ${repoName} PRs failing >=3 consecutive times; consider assigning the faster model provider for ${repoName}.`,
+        ],
+      };
+    case "merge_strategy_mismatch":
+      return {
+        validations: [
+          "Verify repository branch protection / merge settings (`allow_merge_commit`, `allow_squash_merge`, `allow_rebase_merge`) match documented landing guidelines.",
+        ],
+        commandments: [
+          "Always use the repository's auto-detected merge strategy (`--squash`, `--rebase`, or `--merge`) rather than hardcoding `--merge`.",
+        ],
+        queueTuning: [
+          `Auto-detected merge strategy is now active; re-run ${repoName} PRs once to clear legacy strategy failures.`,
+        ],
+      };
+    case "missing_human_approval":
+      return {
+        validations: [
+          "Configure CODEOWNERS and reviewer auto-assignment so PRs labeled `for-landing` receive timely human review before entering the landing queue.",
+        ],
+        commandments: [
+          "When GitHub reports REVIEW_REQUIRED and the bot/author cannot self-approve, do not loop; label `merge:needs-human` and call mg_complete.",
+        ],
+        queueTuning: [
+          `Keep PRs in \`for-review\` until human approval is granted, then promote to \`for-landing\`.`,
+        ],
+      };
+    case "unmerged_after_success":
+      return {
+        validations: [
+          "Ensure required status checks complete promptly and branch protection rules do not require manual post-CI steps.",
+        ],
+        commandments: [
+          "In `for-landing` mode, verify `gh pr view --json state` is MERGED before reporting success in mg_complete; if blocked, report the exact blocker.",
+        ],
+        queueTuning: [
+          `Inspect branch protection / required checks on ${repoName} to see why post-agent merge was rejected.`,
+        ],
+      };
     case "missing_mg_complete":
       return {
         validations: [
