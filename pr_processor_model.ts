@@ -206,6 +206,18 @@ function prAgentResultNeeds(result: unknown): string[] {
     .filter((item) => item.length > 0);
 }
 
+function extractBudgetTerminationReason(stderr: string): string | null {
+  if (!stderr) return null;
+  const lines = stderr.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!;
+    if (/^pi (?:tool-call budget exceeded|process timed out)/i.test(line)) {
+      return line;
+    }
+  }
+  return null;
+}
+
 export function piAgentFailureReason(
   returncode: number,
   result: unknown,
@@ -213,12 +225,15 @@ export function piAgentFailureReason(
   stdout: string,
 ): string {
   const status = prAgentResultStatus(result);
+  const budgetReason = extractBudgetTerminationReason(stderr);
   const candidates = [
     prAgentResultFailureDetail(result),
+    budgetReason ?? "",
     stderr,
     stdout,
   ];
   const detail = candidates.map(conciseFailureText).find(Boolean);
+  if (budgetReason && !prAgentResultFailureDetail(result)) return budgetReason;
   if (returncode !== 0 && detail) return `pi exited ${returncode}: ${detail}`;
   if (returncode !== 0) return `pi exited ${returncode}`;
   if (result === null || result === undefined) return `pi agent exited without reporting ${PI_TOOL_NAMES.complete} result`;

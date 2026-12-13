@@ -321,6 +321,14 @@ describe("PR processor model", () => {
     );
     assert.equal(piAgentFailureReason(1, null, "", ""), "pi exited 1");
     assert.equal(
+      piAgentFailureReason(143, null, "some earlier warning\npi tool-call budget exceeded (61/60)\n", "stdout chatter"),
+      "pi tool-call budget exceeded (61/60)",
+    );
+    assert.equal(
+      piAgentFailureReason(143, null, "earlier line\npi process timed out after 900s budget\n", ""),
+      "pi process timed out after 900s budget",
+    );
+    assert.equal(
       piAgentFailureReason(0, null, "", ""),
       "pi agent exited without reporting mg_complete result",
     );
