@@ -230,15 +230,35 @@ export function piAgentFailureReason(
   return detail || "pi agent reported failure";
 }
 
+export function extractFailedCheckNames(prContext: unknown): string[] {
+  if (!prContext || typeof prContext !== "object" || Array.isArray(prContext)) return [];
+  const ci = (prContext as Record<string, unknown>)["ci_status"];
+  if (!ci || typeof ci !== "object" || Array.isArray(ci)) return [];
+  const failed = (ci as Record<string, unknown>)["failed_checks"];
+  if (!Array.isArray(failed)) return [];
+  const names: string[] = [];
+  for (const item of failed) {
+    if (typeof item === "string" && item.trim()) {
+      names.push(item.trim());
+    } else if (item && typeof item === "object" && !Array.isArray(item)) {
+      const name = (item as Record<string, unknown>)["name"];
+      if (typeof name === "string" && name.trim()) names.push(name.trim());
+    }
+  }
+  return names;
+}
+
 export function classifyPrFailureState(
   reason: string,
   result: unknown = null,
+  failedCheckNames: readonly string[] = [],
 ): PrProcessingFailureState {
   const text = [
     reason,
     prAgentResultStatusText(result),
     prAgentResultFailureDetail(result),
     ...prAgentResultNeeds(result),
+    ...failedCheckNames,
   ]
     .map(conciseFailureText)
     .join(" ")
@@ -266,6 +286,7 @@ export function classifyPrFailureState(
 export function classifyPrAgentResult(
   result: PrAgentResultLike,
   prDetailsAfterCompletion?: unknown,
+  failedCheckNames: readonly string[] = [],
 ): PrAgentResultDecision {
   const status = prAgentResultStatus(result.result);
   const agentSucceeded = result.returncode === 0 && status === "success";
@@ -286,7 +307,7 @@ export function classifyPrAgentResult(
   const failureReason = agentSucceeded && mergeVerification?.failure_reason
     ? mergeVerification.failure_reason
     : piAgentFailureReason(result.returncode, result.result, result.stderr, result.stdout);
-  const failureState = classifyPrFailureState(failureReason, result.result);
+  const failureState = classifyPrFailureState(failureReason, result.result, failedCheckNames);
   const gateStatus: "blocked" | "failed" = failureState === "blocked" ? "blocked" : "failed";
   return {
     success: false,

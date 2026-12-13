@@ -9,6 +9,7 @@ import {
   buildPrProcessingStartNotification,
   classifyPrAgentResult,
   classifyPrFailureState,
+  extractFailedCheckNames,
   normalizePrProcessingInput,
   prAgentResultFailureDetail,
   prAgentResultStatus,
@@ -350,6 +351,18 @@ describe("PR processor model", () => {
     assert.equal(classifyPrFailureState("test suite failed"), "failed");
     assert.equal(classifyPrFailureState("SOX compliance check failed: missing Jira tracking link"), "failed:compliance");
     assert.equal(classifyPrFailureState("Mend security scan found CVE-2026-1234 vulnerability"), "failed:security");
+    assert.equal(
+      classifyPrFailureState("CI checks failed", null, ["SOX Compliance Gate"]),
+      "failed:compliance",
+    );
+    assert.equal(
+      classifyPrFailureState("CI checks failed", null, ["Mend Security Check"]),
+      "failed:security",
+    );
+    assert.deepEqual(
+      extractFailedCheckNames({ ci_status: { failed_checks: [{ name: "SOX Compliance Gate" }, { name: "unit-tests" }] } }),
+      ["SOX Compliance Gate", "unit-tests"],
+    );
     assert.equal(classifyPrFailureState("", { error: "manual approval required" }), "blocked");
     assert.equal(classifyPrFailureState("", { needs: ["rate limit reset"] }), "blocked");
     assert.equal(classifyPrFailureState("", { status: "blocked" }), "blocked");
