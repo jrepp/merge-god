@@ -1854,23 +1854,11 @@ export async function runPiAgent(
     }
     await server.finalizeToolCalls();
     const tooling = server.getToolingSnapshot();
-    let reportedResult = server.getResult();
-    if (!reportedResult && (timedOut || toolBudgetExceeded)) {
-      const reason = toolBudgetExceeded && maxToolCalls !== null
-        ? `pi tool-call budget exceeded (${toolCallsStarted}/${maxToolCalls})`
-        : `pi process timed out after ${timeout}s budget`;
-      reportedResult = {
-        status: "failure",
-        error: reason,
-        summary: `${reason} (${toolCallsStarted} tool calls executed)`,
-        tool_calls_used: toolCallsStarted,
-      };
-    }
     const result: PiAgentResult = {
       returncode: exit.code,
       stdout,
       stderr,
-      result: reportedResult,
+      result: server.getResult(),
       tooling,
     };
     const resultStatus = typeof result.result?.["status"] === "string" ? result.result["status"] : null;
