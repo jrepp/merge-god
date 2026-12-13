@@ -9,6 +9,7 @@ import { LedgerPage } from "./components/LedgerPage";
 import { RepoDetailView } from "./components/RepoDetailView";
 import { AgentActivityView } from "./components/AgentActivityView";
 import { AlertsPage, isProblemPriority } from "./components/AlertsPage";
+import { AnalysisPage } from "./components/AnalysisPage";
 import { DecreesPage } from "./components/DecreesPage";
 import { MergeTridentMark, OrnateFrame } from "./components/SacredSigil";
 
@@ -94,6 +95,7 @@ export function App() {
               label={problemAlertCount > 0 ? `Alerts (${problemAlertCount})` : "Alerts"}
               alert={problemAlertCount > 0}
             />
+            <NavLink page="analysis" active={route.page === "analysis"} onNavigate={navigate} glyph="❖" label="Analysis" />
             <NavLink
               page="decrees"
               active={route.page === "decrees"}
@@ -235,6 +237,10 @@ export function App() {
                 nowMs={nowMs}
                 onSelectRepo={(name) => navigate("vaults", name)}
               />
+            )}
+
+            {route.page === "analysis" && (
+              <AnalysisPage onSelectRepo={(name) => navigate("vaults", name)} />
             )}
 
             {route.page === "decrees" && (

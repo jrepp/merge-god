@@ -3580,4 +3580,37 @@ export class AppStore {
       completed_at: strOrNull(row["completed_at"]),
     }));
   }
+
+  /**
+   * Count consecutive recent failures for a specific (repo_name, pr_number)
+   * within `windowSeconds` (stops counting at the first successful run).
+   */
+  getConsecutivePrFailures(
+    repoName: string,
+    prNumber: number,
+    windowSeconds = 6 * 3600,
+  ): { consecutive_failures: number; last_failed_at: string | null; last_error: string | null } {
+    const cutoffIso = new Date(Date.now() - Math.max(60, windowSeconds) * 1000).toISOString();
+    const rows = this.db.prepare(`
+      SELECT success, error_message, completed_at
+      FROM processing_history
+      WHERE repo_name = ?
+        AND pr_number = ?
+        AND completed_at IS NOT NULL
+        AND completed_at >= ?
+      ORDER BY id DESC
+      LIMIT 25
+    `).all(repoName, prNumber, cutoffIso) as Record<string, unknown>[];
+
+    let consecutive = 0;
+    let lastFailedAt: string | null = null;
+    let lastError: string | null = null;
+    for (const row of rows) {
+      if (Boolean(row["success"])) break;
+      consecutive += 1;
+      if (!lastFailedAt) lastFailedAt = strOrNull(row["completed_at"]);
+      if (!lastError) lastError = strOrNull(row["error_message"]);
+    }
+    return { consecutive_failures: consecutive, last_failed_at: lastFailedAt, last_error: lastError };
+  }
 }

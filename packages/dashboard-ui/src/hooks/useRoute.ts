@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 
-export type PageId = "sanctum" | "sectors" | "ledger" | "vaults" | "acolytes" | "alerts" | "decrees";
+export type PageId = "sanctum" | "sectors" | "ledger" | "vaults" | "acolytes" | "alerts" | "analysis" | "decrees";
 
 export interface DashboardRoute {
   page: PageId;
@@ -13,6 +13,7 @@ export function parseRoute(pathname: string): DashboardRoute {
   if (trimmed === "/sectors") return { page: "sectors", repoName: null };
   if (trimmed === "/ledger") return { page: "ledger", repoName: null };
   if (trimmed === "/alerts") return { page: "alerts", repoName: null };
+  if (trimmed === "/analysis") return { page: "analysis", repoName: null };
   if (trimmed === "/decrees") return { page: "decrees", repoName: null };
   if (trimmed === "/vaults") return { page: "vaults", repoName: null };
   if (trimmed.startsWith("/vaults/")) {

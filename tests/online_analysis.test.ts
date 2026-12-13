@@ -1,10 +1,28 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, test } from "node:test";
 
+import { AppStore } from "../app_store";
 import { buildOnlineAnalysisReport, classifyFailureCategory } from "../online_analysis";
+import { shouldCircuitBreakChronicPr } from "../pr-loop";
 
 describe("online failure analysis and repo pushback", () => {
   test("classifyFailureCategory buckets recurring merge-god failure errors", () => {
+    assert.equal(classifyFailureCategory("pi exited 143"), "process_terminated_sigterm");
+    assert.equal(
+      classifyFailureCategory("Repository allow_merge_commit=false. GraphQL: Merge commits are not allowed"),
+      "merge_strategy_mismatch",
+    );
+    assert.equal(
+      classifyFailureCategory("Required independent code-owner approval is missing (REVIEW_REQUIRED)"),
+      "missing_human_approval",
+    );
+    assert.equal(
+      classifyFailureCategory("pi reported success, but GitHub reports the PR is OPEN and unmerged"),
+      "unmerged_after_success",
+    );
     assert.equal(
       classifyFailureCategory("pi agent exited without reporting mg_complete result"),
       "missing_mg_complete",
@@ -13,6 +31,31 @@ describe("online failure analysis and repo pushback", () => {
     assert.equal(classifyFailureCategory("merge conflict in router.ts during rebase"), "merge_conflict");
     assert.equal(classifyFailureCategory("agent timed out after 15m budget"), "timeout_or_stall");
     assert.equal(classifyFailureCategory("database is locked"), "database_or_infra");
+  });
+
+  test("chronic PR circuit breaker counts consecutive failures and triggers cooldown", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "mg-cb-"));
+    const dbPath = path.join(dir, "state.db");
+    const store = new AppStore(dbPath);
+    try {
+      for (let i = 0; i < 3; i++) {
+        const id = store.recordProcessingStart("org/repo-a", 77, "for-review");
+        store.recordProcessingComplete(id, false, "pi exited 143");
+      }
+      const streak = store.getConsecutivePrFailures("org/repo-a", 77);
+      assert.equal(streak.consecutive_failures, 3);
+      assert.equal(shouldCircuitBreakChronicPr(streak, 3), true);
+
+      // A successful run resets consecutive failures to 0
+      const okId = store.recordProcessingStart("org/repo-a", 77, "for-review");
+      store.recordProcessingComplete(okId, true, null);
+      const resetStreak = store.getConsecutivePrFailures("org/repo-a", 77);
+      assert.equal(resetStreak.consecutive_failures, 0);
+      assert.equal(shouldCircuitBreakChronicPr(resetStreak, 3), false);
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("buildOnlineAnalysisReport ranks chronic repos, suggests validations, and picks top model", () => {
