@@ -310,14 +310,17 @@ export function classifyPrAgentResult(
   const mergeVerification = !requiresMergedState || prDetailsAfterCompletion === undefined
     ? null
     : verifyPrMergeCompletion(prDetailsAfterCompletion);
-  const success = agentSucceeded && (mergeVerification?.merged ?? true);
+  const verifiedMergedOnGithub = requiresMergedState && mergeVerification?.merged === true;
+  const success = verifiedMergedOnGithub || (agentSucceeded && (mergeVerification?.merged ?? true));
   if (success) {
     return {
       success: true,
       failure_reason: null,
       failure_state: null,
       gate_status: "pass",
-      gate_explanation: "Pi agent completed successfully.",
+      gate_explanation: agentSucceeded
+        ? "Pi agent completed successfully."
+        : "PR verified MERGED on GitHub after agent exited non-zero.",
     };
   }
 

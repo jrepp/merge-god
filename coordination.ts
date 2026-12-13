@@ -29,7 +29,7 @@ import {
   stringArray,
 } from "./follow_up_pr_model";
 import { GitOps, type GitOpsObserver } from "./git_ops";
-import { PI_AGENT_INSTRUCTION, PI_TOOL_SURFACE } from "./pi/tool_contract";
+import { PI_AGENT_INSTRUCTION, PI_TOOL_NAMES, PI_TOOL_SURFACE } from "./pi/tool_contract";
 import {
   recordAgentRun,
   recordPiToolCall,
@@ -1760,8 +1760,21 @@ export async function runPiAgent(
             if (progress) {
               if (progressObserver) progressObserver(progress);
               if (progress.action === "tool_started") {
-                toolCallsStarted += 1;
-                if (maxToolCalls !== null && toolCallsStarted > maxToolCalls && !toolBudgetExceeded && !processClosed) {
+                const toolName = typeof progress.tool === "string" ? progress.tool : "";
+                const isCoordinationTool =
+                  toolName === PI_TOOL_NAMES.complete ||
+                  toolName === PI_TOOL_NAMES.activity ||
+                  toolName === PI_TOOL_NAMES.context;
+                if (!isCoordinationTool) {
+                  toolCallsStarted += 1;
+                }
+                if (
+                  maxToolCalls !== null &&
+                  !isCoordinationTool &&
+                  toolCallsStarted > maxToolCalls &&
+                  !toolBudgetExceeded &&
+                  !processClosed
+                ) {
                   toolBudgetExceeded = true;
                   proc.kill("SIGTERM");
                   forceKillTimer = setTimeout(() => proc.kill("SIGKILL"), 2000);

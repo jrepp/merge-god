@@ -498,5 +498,15 @@ describe("PR processor model", () => {
       classifyPrAgentResult(agentResult, {}).failure_reason ?? "",
       /could not verify the PR merge state/,
     );
+
+    const reconciledAfterSigterm = classifyPrAgentResult(
+      { returncode: 143, result: null, stderr: "pi tool-call budget exceeded (61/60)\n", stdout: "" },
+      { state: "MERGED", mergedAt: "2026-07-12T10:00:00Z" },
+      [],
+      "for-landing",
+    );
+    assert.equal(reconciledAfterSigterm.success, true);
+    assert.equal(reconciledAfterSigterm.failure_reason, null);
+    assert.match(reconciledAfterSigterm.gate_explanation, /MERGED on GitHub/i);
   });
 });
