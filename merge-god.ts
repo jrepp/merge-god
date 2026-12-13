@@ -126,6 +126,12 @@ function cmdEvalModels(g: GlobalArgs): number {
   return runChild("model_eval.ts", args);
 }
 
+function cmdAnalyze(g: GlobalArgs): number {
+  const args = [...g.rest];
+  if (g.db && !args.includes("--db")) args.push("--db", resolvePath(g.db, "merge-god-state.db"));
+  return runChild("online_analysis.ts", args);
+}
+
 function cmdDashboard(g: GlobalArgs): number {
   logText("Starting merge-god web dashboard...");
   const configPath = resolvePath(g.config, "config.yaml");
@@ -902,6 +908,7 @@ const COMMANDS: ReadonlyArray<readonly [string, string, CommandHandler]> = [
   ["dashboard", "Run the real-time web dashboard", cmdDashboard],
   ["auto-deploy", "Supervise dashboard worker with automatic git pull, UI rebuild, and rolling restart", cmdAutoDeploy],
   ["eval-models", "Run Promptfoo multi-model comparison benchmark and persist results to AppStore", cmdEvalModels],
+  ["analyze", "Analyze recurring PR failures and suggest repo validations & queue self-improvements", cmdAnalyze],
   ["duplicates", "Analyze duplicate pull requests", cmdDuplicates],
   ["run", "Run the configured repository queue", cmdPrLoop],
   ["workers", "Run the striped multi-repo worker pool", cmdWorkers],

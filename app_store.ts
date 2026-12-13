@@ -103,6 +103,18 @@ export interface ModelEvalRunRecord {
   created_at: string;
 }
 
+export interface ProcessingHistorySummaryRow {
+  id: number;
+  repo_name: string;
+  pr_number: number;
+  action_type: string;
+  success: boolean;
+  error_message: string | null;
+  duration_seconds: number | null;
+  started_at: string;
+  completed_at: string | null;
+}
+
 /** Current time as an ISO-8601 UTC string (mirrors `datetime.now(UTC).isoformat()`). */
 function nowIso(): string {
   return new Date().toISOString();
@@ -3544,6 +3556,28 @@ export class AppStore {
       avg_latency_ms: Number(row["avg_latency_ms"] ?? 0),
       total_tokens: Number(row["total_tokens"] ?? 0),
       created_at: String(row["created_at"] ?? ""),
+    }));
+  }
+
+  listRecentProcessingHistory(limit = 200): ProcessingHistorySummaryRow[] {
+    const clamped = Math.max(1, Math.min(1000, limit));
+    const rows = this.db.prepare(`
+      SELECT id, repo_name, pr_number, action_type, success, error_message,
+             duration_seconds, started_at, completed_at
+      FROM processing_history
+      ORDER BY id DESC
+      LIMIT ?
+    `).all(clamped) as Record<string, unknown>[];
+    return rows.map((row) => ({
+      id: Number(row["id"]),
+      repo_name: String(row["repo_name"] ?? ""),
+      pr_number: Number(row["pr_number"] ?? 0),
+      action_type: String(row["action_type"] ?? ""),
+      success: Boolean(row["success"]),
+      error_message: strOrNull(row["error_message"]),
+      duration_seconds: numOrNull(row["duration_seconds"]),
+      started_at: String(row["started_at"] ?? ""),
+      completed_at: strOrNull(row["completed_at"]),
     }));
   }
 }

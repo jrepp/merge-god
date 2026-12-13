@@ -27,6 +27,7 @@ import YAML from "yaml";
 
 import { AppStore, DatabaseError as AppDatabaseError } from "./app_store";
 import { SyncStore, DatabaseError as SyncDatabaseError } from "@merge-god/github-sync";
+import { buildOnlineAnalysisReport, type OnlineAnalysisReport } from "./online_analysis";
 import { dashboardContextSummaryFromEvent } from "./dashboard_event_model";
 import {
   buildDashboardSnapshot,
@@ -404,6 +405,8 @@ export class RepoMonitor {
   process: ChildProcess | null = null;
   status = "idle";
   current_pr: string | null = null;
+  lastProcessedPr: number | null = null;
+  lastFailureReason: string | null = null;
   current_action: string | null = null;
   last_update: Date | null = null;
   logs = new BoundedArray<string>(200);
@@ -859,6 +862,8 @@ export class RepoMonitor {
 
       this.exited = false;
       this.exitCode = null;
+      this.lastProcessedPr = null;
+      this.lastFailureReason = null;
       this.status = "starting";
       this.emit("state");
 
@@ -1364,18 +1369,24 @@ export class RepoMonitor {
       this.current_action = "Starting second pass for code review...";
     } else if (action === "complete") {
       const success = Boolean(data["success"]);
+      const prNumParsed = Number.parseInt(String(prNumber), 10);
+      if (Number.isFinite(prNumParsed)) {
+        this.lastProcessedPr = prNumParsed;
+      }
       const duration = toNum(data["duration"]);
       const tasksTotal = toNum(data["tasks_total"]);
       const tasksCompleted = toNum(data["tasks_completed"]);
       const actionsTaken = toNum(data["actions_taken"]);
       if (success) {
         this.stats.successes += 1;
+        this.lastFailureReason = null;
         this.logs.append(
           `Completed PR #${prNumber} in ${duration.toFixed(1)}s (${tasksCompleted}/${tasksTotal} tasks, ${actionsTaken} actions)`,
         );
       } else {
         this.stats.failures += 1;
         const reason = processFailureReason(data);
+        this.lastFailureReason = reason;
         this.logs.append(`Failed PR #${prNumber}: ${truncate(reason, 180)} (after ${duration.toFixed(1)}s)`);
       }
       this.stats.prs_processed += 1;
@@ -1924,6 +1935,16 @@ export class DashboardController {
     }
   }
 
+  getOnlineAnalysis(limit = 200): OnlineAnalysisReport {
+    const history = this.db ? this.db.appStore.listRecentProcessingHistory(limit) : [];
+    return buildOnlineAnalysisReport({
+      history,
+      modelMetrics: this.getModelProviderMetrics(),
+      evalRuns: this.getModelEvalRuns(),
+      notifications: this.getNotifications({ limit: 100 }),
+    });
+  }
+
   triggerModelEvalRun(): { started: boolean; reason?: string } {
     if (this.workerProfiles.length === 0) {
       return { started: false, reason: "No worker_profiles configured" };
@@ -2161,14 +2182,17 @@ export class DashboardController {
           const hadPrActivity = monitor.stats.prs_processed > prevProcessed || exitCode !== 0 || monitor.stats.failures > prevFailures;
           if (hadPrActivity) {
             const success = exitCode === 0 && monitor.stats.failures === prevFailures;
-            const prNum = typeof monitor.current_pr === "number" ? monitor.current_pr : null;
+            const prNum = monitor.lastProcessedPr ?? (typeof monitor.current_pr === "number" ? monitor.current_pr : null);
+            const failureReason = success
+              ? null
+              : (monitor.lastFailureReason || (monitor.status.startsWith("error") ? monitor.status : `exit code ${exitCode}`));
             this.recordModelPassOutcome(
               monitor.name,
               prNum,
               profile,
               success,
               durationMs,
-              success ? null : (monitor.status.startsWith("error") ? monitor.status : `exit code ${exitCode}`),
+              failureReason,
             );
           }
 
