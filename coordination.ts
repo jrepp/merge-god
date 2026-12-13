@@ -1842,7 +1842,8 @@ export async function runPiAgent(
       break;
     }
     if (timedOut) {
-      stderr += stderr.endsWith("\n") || stderr.length === 0 ? "pi process timed out\n" : "\npi process timed out\n";
+      const msg = `pi process timed out after ${timeout}s budget\n`;
+      stderr += stderr.endsWith("\n") || stderr.length === 0 ? msg : `\n${msg}`;
     }
     if (toolBudgetExceeded && maxToolCalls !== null) {
       const msg = `pi tool-call budget exceeded (${toolCallsStarted}/${maxToolCalls})\n`;

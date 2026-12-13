@@ -115,6 +115,21 @@ export interface ProcessingHistorySummaryRow {
   completed_at: string | null;
 }
 
+export interface WorkCheckpointRecord {
+  id: number;
+  repo_name: string;
+  pr_number: number;
+  mode: string;
+  attempt_number: number;
+  head_sha: string | null;
+  provider: string | null;
+  model: string | null;
+  failure_reason: string;
+  tool_calls_used: number;
+  summary_so_far: string | null;
+  updated_at: string;
+}
+
 /** Current time as an ISO-8601 UTC string (mirrors `datetime.now(UTC).isoformat()`). */
 function nowIso(): string {
   return new Date().toISOString();
@@ -221,9 +236,9 @@ export class AppStore {
   private initialize(): void {
     // Fast read-only check so short-lived worker subprocesses avoid taking a schema write lock.
     const existing = this.db.prepare(
-      "SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name IN ('processing_history', 'notifications', 'model_attempts', 'model_eval_runs', 'trajectory_events')",
+      "SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name IN ('processing_history', 'notifications', 'model_attempts', 'model_eval_runs', 'work_checkpoints', 'trajectory_events')",
     ).get() as { cnt?: number } | undefined;
-    if ((existing?.cnt ?? 0) === 5) {
+    if ((existing?.cnt ?? 0) === 6) {
       return;
     }
     this.db.exec(`
@@ -306,6 +321,22 @@ export class AppStore {
 
       CREATE INDEX IF NOT EXISTS idx_model_eval_runs_provider_model
       ON model_eval_runs(provider, model, id DESC);
+
+      CREATE TABLE IF NOT EXISTS work_checkpoints (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          repo_name TEXT NOT NULL,
+          pr_number INTEGER NOT NULL,
+          mode TEXT NOT NULL,
+          attempt_number INTEGER NOT NULL DEFAULT 1,
+          head_sha TEXT,
+          provider TEXT,
+          model TEXT,
+          failure_reason TEXT NOT NULL,
+          tool_calls_used INTEGER NOT NULL DEFAULT 0,
+          summary_so_far TEXT,
+          updated_at TIMESTAMP NOT NULL,
+          UNIQUE(repo_name, pr_number)
+      );
 
       CREATE TABLE IF NOT EXISTS agent_sessions (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3612,5 +3643,118 @@ export class AppStore {
       if (!lastError) lastError = strOrNull(row["error_message"]);
     }
     return { consecutive_failures: consecutive, last_failed_at: lastFailedAt, last_error: lastError };
+  }
+
+  saveWorkCheckpoint(input: {
+    repo_name: string;
+    pr_number: number;
+    mode: string;
+    head_sha?: string | null;
+    provider?: string | null;
+    model?: string | null;
+    failure_reason: string;
+    tool_calls_used?: number;
+    summary_so_far?: string | null;
+  }): WorkCheckpointRecord {
+    const updatedAt = nowIso();
+    return this.runWriteTx((db) => {
+      const existing = db.prepare(
+        "SELECT attempt_number FROM work_checkpoints WHERE repo_name = ? AND pr_number = ?",
+      ).get(input.repo_name, input.pr_number) as { attempt_number?: number } | undefined;
+      const attempt = (existing?.attempt_number ?? 0) + 1;
+      db.prepare(`
+        INSERT INTO work_checkpoints (
+          repo_name, pr_number, mode, attempt_number, head_sha, provider, model,
+          failure_reason, tool_calls_used, summary_so_far, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(repo_name, pr_number) DO UPDATE SET
+          mode = excluded.mode,
+          attempt_number = excluded.attempt_number,
+          head_sha = excluded.head_sha,
+          provider = excluded.provider,
+          model = excluded.model,
+          failure_reason = excluded.failure_reason,
+          tool_calls_used = excluded.tool_calls_used,
+          summary_so_far = excluded.summary_so_far,
+          updated_at = excluded.updated_at
+      `).run(
+        input.repo_name,
+        input.pr_number,
+        input.mode,
+        attempt,
+        input.head_sha ?? null,
+        input.provider ?? null,
+        input.model ?? null,
+        input.failure_reason.slice(0, 400),
+        Math.max(0, Math.round(input.tool_calls_used ?? 0)),
+        input.summary_so_far ? input.summary_so_far.slice(0, 800) : null,
+        updatedAt,
+      );
+      const row = db.prepare(
+        "SELECT * FROM work_checkpoints WHERE repo_name = ? AND pr_number = ?",
+      ).get(input.repo_name, input.pr_number) as Record<string, unknown>;
+      return {
+        id: Number(row["id"]),
+        repo_name: String(row["repo_name"]),
+        pr_number: Number(row["pr_number"]),
+        mode: String(row["mode"]),
+        attempt_number: Number(row["attempt_number"]),
+        head_sha: strOrNull(row["head_sha"]),
+        provider: strOrNull(row["provider"]),
+        model: strOrNull(row["model"]),
+        failure_reason: String(row["failure_reason"]),
+        tool_calls_used: Number(row["tool_calls_used"] ?? 0),
+        summary_so_far: strOrNull(row["summary_so_far"]),
+        updated_at: String(row["updated_at"]),
+      };
+    }, { label: "saveWorkCheckpoint" });
+  }
+
+  getLatestWorkCheckpoint(repoName: string, prNumber: number): WorkCheckpointRecord | null {
+    const row = this.db.prepare(
+      "SELECT * FROM work_checkpoints WHERE repo_name = ? AND pr_number = ?",
+    ).get(repoName, prNumber) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      id: Number(row["id"]),
+      repo_name: String(row["repo_name"]),
+      pr_number: Number(row["pr_number"]),
+      mode: String(row["mode"]),
+      attempt_number: Number(row["attempt_number"]),
+      head_sha: strOrNull(row["head_sha"]),
+      provider: strOrNull(row["provider"]),
+      model: strOrNull(row["model"]),
+      failure_reason: String(row["failure_reason"]),
+      tool_calls_used: Number(row["tool_calls_used"] ?? 0),
+      summary_so_far: strOrNull(row["summary_so_far"]),
+      updated_at: String(row["updated_at"]),
+    };
+  }
+
+  clearWorkCheckpoint(repoName: string, prNumber: number): void {
+    this.runWriteTx((db) => {
+      db.prepare("DELETE FROM work_checkpoints WHERE repo_name = ? AND pr_number = ?").run(repoName, prNumber);
+    }, { label: "clearWorkCheckpoint" });
+  }
+
+  listWorkCheckpoints(limit = 50): WorkCheckpointRecord[] {
+    const clamped = Math.max(1, Math.min(200, limit));
+    const rows = this.db.prepare(
+      "SELECT * FROM work_checkpoints ORDER BY updated_at DESC LIMIT ?",
+    ).all(clamped) as Record<string, unknown>[];
+    return rows.map((row) => ({
+      id: Number(row["id"]),
+      repo_name: String(row["repo_name"]),
+      pr_number: Number(row["pr_number"]),
+      mode: String(row["mode"]),
+      attempt_number: Number(row["attempt_number"]),
+      head_sha: strOrNull(row["head_sha"]),
+      provider: strOrNull(row["provider"]),
+      model: strOrNull(row["model"]),
+      failure_reason: String(row["failure_reason"]),
+      tool_calls_used: Number(row["tool_calls_used"] ?? 0),
+      summary_so_far: strOrNull(row["summary_so_far"]),
+      updated_at: String(row["updated_at"]),
+    }));
   }
 }

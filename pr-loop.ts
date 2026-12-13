@@ -90,6 +90,7 @@ import {
 import {
   buildIssuePrompt,
   buildPrPrompt,
+  formatResumeCheckpointSection,
   resolveMergeStrategy,
   type RepoMergeStrategy,
 } from "./pr_prompt";
@@ -2165,7 +2166,23 @@ export async function processPr(
   }
 
   prContextDict["merge_strategy"] = detectRepoMergeStrategy();
-  const prompt = buildPrPrompt(prDetails, prContextDict, guidelines, commitExamples, mergeRules);
+  let prompt = buildPrPrompt(prDetails, prContextDict, guidelines, commitExamples, mergeRules);
+  if (appStore && repoName) {
+    try {
+      const checkpoint = appStore.getLatestWorkCheckpoint(repoName, prNumber);
+      if (checkpoint) {
+        prompt += formatResumeCheckpointSection(checkpoint);
+        logJson("process_pr", {
+          action: "resume_checkpoint_loaded",
+          pr_number: prNumber,
+          attempt_number: checkpoint.attempt_number,
+          previous_failure: checkpoint.failure_reason.slice(0, 120),
+        });
+      }
+    } catch {
+      // ignore checkpoint read error
+    }
+  }
   recordPromptRendered("pr_landing", prompt, {
     "merge_god.pr_number": prNumber,
     "merge_god.mode": mode,
@@ -2258,11 +2275,39 @@ export async function processPr(
       ...mergeGodRuntimeTelemetry(),
     };
     const failedCheckNames = extractFailedCheckNames(prContextDict);
-    const preliminaryAgentDecision = classifyPrAgentResult(piResult, undefined, failedCheckNames);
-    const prDetailsAfterCompletion = preliminaryAgentDecision.success
+    const prMode: "for-review" | "for-landing" = mode === "for-review" ? "for-review" : "for-landing";
+    const preliminaryAgentDecision = classifyPrAgentResult(piResult, undefined, failedCheckNames, prMode);
+    const prDetailsAfterCompletion = preliminaryAgentDecision.success && prMode === "for-landing"
       ? getPrDetails(prNumber)
       : undefined;
-    const agentDecision = classifyPrAgentResult(piResult, prDetailsAfterCompletion, failedCheckNames);
+    const agentDecision = classifyPrAgentResult(piResult, prDetailsAfterCompletion, failedCheckNames, prMode);
+    if (appStore && repoName) {
+      try {
+        if (agentDecision.success) {
+          appStore.clearWorkCheckpoint(repoName, prNumber);
+        } else {
+          const summarySoFar = typeof piResult.result?.["summary"] === "string"
+            ? piResult.result["summary"]
+            : null;
+          const toolCallsUsed = typeof piResult.result?.["tool_calls_used"] === "number"
+            ? piResult.result["tool_calls_used"]
+            : (piResult.tooling?.calls?.length ?? 0);
+          appStore.saveWorkCheckpoint({
+            repo_name: repoName,
+            pr_number: prNumber,
+            mode,
+            head_sha: typeof prDetails["headRefOid"] === "string" ? prDetails["headRefOid"] : null,
+            provider: process.env["PI_PROVIDER"] ?? null,
+            model: process.env["PI_MODEL"] ?? null,
+            failure_reason: agentDecision.failure_reason ?? "PR processing failed",
+            tool_calls_used: toolCallsUsed,
+            summary_so_far: summarySoFar,
+          });
+        }
+      } catch {
+        // ignore checkpoint write error
+      }
+    }
     if (preliminaryAgentDecision.success) {
       logJson("verify_pr_merge", {
         action: agentDecision.success ? "verified" : "not_merged",
