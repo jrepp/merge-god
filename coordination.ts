@@ -1657,18 +1657,16 @@ export async function runPiAgent(
   server.setAgentTraceContext(traceContext, ext);
   await server.start();
   const dotenvEnv = loadPiDotEnv(repoPath);
+  const mergedEnv: NodeJS.ProcessEnv = { ...dotenvEnv, ...process.env };
   const injection = buildPiExtensionInjection({
     extension_path: ext,
     api_url: server.baseUrl,
     trace_context: traceContext,
     instruction,
-    model_selection: piModelSelectionFromEnv({ ...process.env, ...dotenvEnv }),
+    model_selection: piModelSelectionFromEnv(mergedEnv),
     skill_dirs: discoverAdditionalSkillDirs(worktree.path),
   });
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    ...dotenvEnv,
-  };
+  const env: NodeJS.ProcessEnv = { ...mergedEnv };
   const sharedCaches = buildSharedCacheEnv(env);
   Object.assign(env, sharedCaches);
   if (extraEnv) Object.assign(env, extraEnv);
