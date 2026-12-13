@@ -84,6 +84,7 @@ import {
   buildPrProcessingStartNotification,
   classifyPrAgentResult,
   classifyPrFailureState,
+  extractFailedCheckNames,
   normalizePrProcessingInput,
 } from "./pr_processor_model";
 import {
@@ -2257,11 +2258,12 @@ export async function processPr(
       ...(agentTokenUsageFromResult(piResult.result) ?? {}),
       ...mergeGodRuntimeTelemetry(),
     };
-    const preliminaryAgentDecision = classifyPrAgentResult(piResult);
+    const failedCheckNames = extractFailedCheckNames(prContextDict);
+    const preliminaryAgentDecision = classifyPrAgentResult(piResult, undefined, failedCheckNames);
     const prDetailsAfterCompletion = preliminaryAgentDecision.success
       ? getPrDetails(prNumber)
       : undefined;
-    const agentDecision = classifyPrAgentResult(piResult, prDetailsAfterCompletion);
+    const agentDecision = classifyPrAgentResult(piResult, prDetailsAfterCompletion, failedCheckNames);
     if (preliminaryAgentDecision.success) {
       logJson("verify_pr_merge", {
         action: agentDecision.success ? "verified" : "not_merged",
