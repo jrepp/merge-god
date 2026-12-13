@@ -1,4 +1,5 @@
 ---
+import SanctumHero from "../components/SanctumHero.astro";
 import BaseLayout from "../layouts/BaseLayout.astro";
 import { base } from "../lib/site";
 
@@ -38,33 +39,27 @@ npx merge-god@latest dashboard`;
     <div class="container split">
       <div>
         <span class="eyebrow">Pull request automation for GitHub</span>
-        <h1>Label a PR.<br /><span class="gradient-text">Let it land.</span></h1>
+        <h1>The tiny merge deity for <span class="gradient-text">tired PR queues.</span></h1>
         <p class="lead">
-          merge-god puts a coding agent to work on conflicts, review comments and
-          failing checks. You choose the PRs and follow each run from one dashboard.
+          Good work piles up behind boring last-mile chores. Label a PR and
+          merge-god sends pi to untangle conflicts, address reviews and fix failing checks.
+          You can watch the ritual unfold in the Sanctum.
         </p>
         <div class="actions">
           <a class="btn btn-primary" href={`${base}docs/quickstart/`}>Get started <span aria-hidden="true">→</span></a>
-          <a class="btn btn-ghost" href={repoUrl} target="_blank" rel="noopener">View on GitHub</a>
+          <a class="btn" href={repoUrl} target="_blank" rel="noopener">View on GitHub</a>
         </div>
         <p class="meta">Node.js 22+ · Runs locally · MIT license</p>
       </div>
-      <img
-        class="hero-img"
-        src={`${base}merge-god.png`}
-        alt="A hooded figure holding the golden merge-god trident"
-        width="900"
-        height="900"
-        fetchpriority="high"
-      />
+      <SanctumHero />
     </div>
   </section>
 
   <section id="features" class="section">
     <div class="container">
       <span class="eyebrow">GitHub labels</span>
-      <h2>Choose what the agent works on</h2>
-      <p class="lead">Unlabeled pull requests stay out of the queue.</p>
+      <h2>No label, no ritual.</h2>
+      <p class="lead">You decide which pull requests and issues enter the queue.</p>
       <div class="labels">
         {labels.map((label) => (
           <article class="card">
@@ -83,7 +78,7 @@ npx merge-god@latest dashboard`;
         <span class="eyebrow">Inside a run</span>
         <h2>See what changed and why</h2>
         <p class="lead">Track the queue across repositories, inspect an agent’s work and respond to approval requests from the dashboard.</p>
-        <a class="more" href={`${base}docs/how-it-works/`}>How merge-god works →</a>
+        <a class="btn more" href={`${base}docs/how-it-works/`}>How merge-god works →</a>
       </div>
       <ol>
         <li>
@@ -110,7 +105,7 @@ npx merge-god@latest dashboard`;
         <p class="lead">Install Node.js 22+, the GitHub CLI and pi. Replace <code>/path/to/repo</code> with your checkout, then run these commands.</p>
         <div class="actions">
           <a class="btn btn-primary" href={`${base}docs/quickstart/`}>Full setup guide</a>
-          <a href={`${base}docs/configuration/`}>Configuration →</a>
+          <a class="btn" href={`${base}docs/configuration/`}>Configuration →</a>
         </div>
       </div>
       <div class="terminal">
@@ -129,15 +124,18 @@ npx merge-god@latest dashboard`;
     align-items: center;
   }
   .hero {
-    padding-block: var(--space-10);
+    overflow: clip;
+    border-bottom: 1px solid var(--color-border);
   }
-  .hero-img {
-    width: 100%;
-    max-width: 32rem;
-    height: auto;
-    justify-self: center;
-    border-radius: var(--radius-lg);
-    box-shadow: var(--shadow-lg);
+  .hero .split > div:first-child {
+    position: relative;
+    z-index: 1;
+    padding-block: var(--space-8);
+  }
+  .hero h1 {
+    line-height: 1.05;
+    letter-spacing: -0.04em;
+    word-spacing: 0.05em;
   }
   h1, h2 {
     margin-block: var(--space-3) var(--space-4);
@@ -184,7 +182,6 @@ npx merge-god@latest dashboard`;
     border-block: 1px solid var(--color-border-subtle);
   }
   .more {
-    display: inline-block;
     margin-top: var(--space-5);
   }
   li {
@@ -223,6 +220,21 @@ npx merge-god@latest dashboard`;
     border: none;
     border-radius: 0;
   }
+  @media (min-width: 961px) and (max-width: 1119px) {
+    .hero h1 {
+      font-size: 2.5rem;
+    }
+  }
+  @media (max-width: 480px) {
+    .actions {
+      gap: var(--space-3);
+    }
+    .actions .btn {
+      flex: auto;
+      padding-inline: var(--space-3);
+      font-size: 1rem;
+    }
+  }
   @media (max-width: 960px) {
     .split, .labels {
       grid-template-columns: minmax(0, 1fr);
@@ -230,7 +242,13 @@ npx merge-god@latest dashboard`;
     .split {
       gap: var(--space-6);
     }
-    .hero, .section {
+    .hero .split {
+      gap: 0;
+    }
+    .hero .split > div:first-child {
+      padding-top: var(--space-4);
+    }
+    .section {
       padding-block: var(--space-8);
     }
   }

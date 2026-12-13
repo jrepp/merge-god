@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { RepoSnapshot } from "../types";
 import { formatAge, formatClock, formatElapsed } from "../lib/format";
 import { OrnateFrame } from "./SacredSigil";
+import { StatusMark } from "./StatusBadge";
 import { LabelPill } from "./LabelPill";
 
 interface AgentActivityViewProps {
@@ -86,7 +87,7 @@ export function AgentActivityView({
               }}
               className={`sanctum-btn shrink-0 px-3 py-1 text-xs ${active ? "sanctum-btn-gold" : ""}`}
             >
-              {repo.agent_running && <span aria-label="Active" className="mr-1">●</span>}
+              {repo.agent_running && <span role="img" aria-label="Active"><StatusMark statusKey="processing" /></span>}
               {shortName(repo.name)}
               {repo.processing_pr
                 ? ` #${repo.processing_pr.number}`

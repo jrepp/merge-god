@@ -1,0 +1,191 @@
+---
+import { base } from "../lib/site";
+import sanctum from "../../../packages/dashboard-ui/src/art/sanctum.webp";
+import astrolabe from "../../../packages/dashboard-ui/src/art/astrolabe.webp";
+---
+
+<div class="sanctum">
+  <div class="scene">
+    <img class="deity" src={sanctum.src} width={sanctum.width} height={sanctum.height}
+      alt="The hooded Merge-God summons the three-branch seal between two blazing hands" fetchpriority="high" />
+    <div class="dial" aria-hidden="true">
+      <img src={astrolabe.src} width={astrolabe.width} height={astrolabe.height} alt="" />
+      <svg viewBox="0 0 200 200" fill="none">
+        <g fill="var(--color-primary)">
+          {Array.from({ length: 12 }, (_, i) => (
+            <path transform={`rotate(${15 + i * 30} 100 100)`}
+              d="M98 41H102L100 50Z M89 43L90 43 91 47 90 47Z M110 43L111 43 110 47 109 47Z" />
+          ))}
+        </g>
+        <circle cx="100" cy="100" r="46" stroke="var(--color-border)" stroke-width="5" />
+        <circle class="arc" cx="100" cy="100" r="46" pathLength="100" transform="rotate(-90 100 100)"
+          stroke="var(--color-primary-bright)" stroke-width="5" stroke-dasharray="100" />
+        <image class="seal" x="62" y="62" width="76" height="76" href={`${base}favicon.svg`} />
+        <g class="flare" stroke="var(--color-primary-bright)">
+          <circle cx="100" cy="100" r="88" />
+          <circle cx="100" cy="100" r="94" stroke-width="8" stroke-dasharray="1 8" />
+        </g>
+      </svg>
+    </div>
+  </div>
+  <button type="button" class="btn btn-small motion" aria-label="Pause animation" hidden>
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <path class="pause" d="M3 2H7V14H3ZM9 2H13V14H9Z" />
+      <path class="play" d="M3 1L15 8L3 15Z" />
+    </svg>
+  </button>
+</div>
+
+<script>
+  const scene = document.querySelector(".sanctum");
+  const control = scene?.querySelector<HTMLButtonElement>(".motion");
+  if (scene && control) {
+    control.hidden = false;
+    control.addEventListener("click", () => {
+      const paused = scene.classList.toggle("paused");
+      control.setAttribute("aria-label", paused ? "Play animation" : "Pause animation");
+    });
+  }
+</script>
+
+<style>
+  .sanctum {
+    position: relative;
+    align-self: stretch;
+    min-height: min(50vw, 38rem);
+    margin-inline: -12%;
+  }
+
+  .scene, .deity, .dial img, .dial svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+
+  .scene {
+    inset-inline: -30%;
+    width: 160%;
+    mask-image: linear-gradient(90deg, transparent 10%, black 29% 74%, transparent);
+  }
+
+  .deity {
+    object-fit: cover;
+    mask-image: linear-gradient(black 82%, transparent);
+  }
+
+  .dial {
+    position: absolute;
+    left: 50%;
+    top: 34%;
+    height: 60%;
+    aspect-ratio: 1;
+    transform: translateX(-50%);
+    filter: drop-shadow(0 4px 8px var(--color-bg));
+  }
+
+  .dial svg {
+    overflow: visible;
+  }
+
+  .arc, .seal {
+    filter: drop-shadow(0 0 2px var(--color-primary-dim));
+  }
+
+  .flare {
+    transform-origin: center;
+    opacity: 0;
+  }
+
+  .motion {
+    position: absolute;
+    right: 10%;
+    bottom: 4%;
+  }
+
+  .motion[hidden], .play, .paused .pause {
+    display: none;
+  }
+
+  .paused .play {
+    display: block;
+  }
+
+  @media (max-width: 960px) {
+    .sanctum {
+      order: -1;
+      min-height: min(78vw, 26rem);
+      margin-inline: calc(-1 * var(--space-5));
+    }
+    .scene {
+      inset-inline: 0;
+      width: 100%;
+      mask-image: none;
+    }
+    .deity {
+      object-position: center top;
+    }
+    .motion {
+      right: var(--space-4);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .motion {
+      display: none;
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .arc {
+      animation: charge 9s ease-in-out infinite;
+    }
+    .seal {
+      animation: ignite 9s ease-in-out infinite;
+    }
+    .flare {
+      animation: flare 9s ease-out infinite;
+    }
+    .arc, .seal, .flare {
+      animation-delay: -3s;
+    }
+    .dial::before, .dial::after {
+      content: "";
+      position: absolute;
+      top: 65%;
+      left: -8%;
+      width: 2px;
+      height: 4px;
+      background: var(--color-pink);
+      box-shadow: -12px -12px var(--color-primary), 4px -32px var(--color-primary-bright);
+      animation: embers 4s ease-in infinite;
+    }
+    .dial::after {
+      left: 108%;
+      animation-delay: -2s;
+      animation-duration: 5s;
+    }
+    .paused .dial::before, .paused .dial::after, .paused .dial svg > * {
+      animation-play-state: paused;
+    }
+  }
+
+  @keyframes charge {
+    0%, 100% { stroke-dashoffset: 100; }
+    65%, 89% { stroke-dashoffset: 0; }
+  }
+  @keyframes ignite {
+    0%, 52%, 88%, 100% { filter: drop-shadow(0 0 2px var(--color-primary-dim)); }
+    65% { filter: brightness(1.5) drop-shadow(0 0 8px var(--color-primary-bright)); }
+  }
+  @keyframes flare {
+    0%, 64% { opacity: 0; transform: scale(0.6); }
+    65% { opacity: 1; }
+    81%, 100% { opacity: 0; transform: scale(1.5); }
+  }
+  @keyframes embers {
+    0%, 100% { opacity: 0; }
+    35% { opacity: 1; transform: translate(-4px, -12px); }
+    100% { transform: translate(8px, -80px); }
+  }
+</style>

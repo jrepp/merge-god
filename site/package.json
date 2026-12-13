@@ -11,6 +11,9 @@
     "astro": "astro"
   },
   "dependencies": {
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@fontsource-variable/signika": "^5.3.1",
+    "@fontsource/cinzel": "^5.3.1",
     "astro": "^5.2.5"
   }
 }
