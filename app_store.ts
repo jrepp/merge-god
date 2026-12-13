@@ -3757,4 +3757,21 @@ export class AppStore {
       updated_at: String(row["updated_at"]),
     }));
   }
+
+  /** Validate that required tables exist and are queryable. Returns list of errors. */
+  validateTables(tables: readonly string[]): string[] {
+    const errors: string[] = [];
+    for (const table of tables) {
+      if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(table)) {
+        errors.push(`Table '${table}' has invalid identifier`);
+        continue;
+      }
+      try {
+        this.db.prepare(`SELECT COUNT(*) FROM ${table}`).get();
+      } catch (e) {
+        errors.push(`Table '${table}' is missing or invalid: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    return errors;
+  }
 }

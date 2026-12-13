@@ -1,0 +1,16 @@
+{
+  "files": [
+    "pr_state.ts",
+    "pr_processor_model.ts",
+    "pr_prompt.ts",
+    "prometheus_metrics.ts",
+    "sqlite_write_queue.ts",
+    "dashboard_projections.ts",
+    "dashboard_event_model.ts",
+    "online_analysis.ts"
+  ],
+  "except": [],
+  "module": "node:sqlite",
+  "name": "DatabaseSync",
+  "reason": "Pure domain, projection, queue, metrics, and analytics models must not open SQLite connections directly."
+}

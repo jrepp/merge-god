@@ -11,7 +11,8 @@
  * `bob --json <prompt>` subprocess contract.
  */
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { ExecutionPolicy } from "./execution_policy";
 import { randomBytes } from "node:crypto";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -261,10 +262,9 @@ export function detectPiVersion(env: NodeJS.ProcessEnv = process.env): string | 
   delete versionEnv["MERGE_GOD_API"];
   delete versionEnv["MERGE_GOD_TRACEPARENT"];
   delete versionEnv["MERGE_GOD_TRACE_CONTEXT"];
-  const result = spawnSync("pi", ["--version"], {
-    encoding: "utf8",
+  const result = new ExecutionPolicy().runCommandSync("pi", ["--version"], {
     env: versionEnv,
-    timeout: 1000,
+    timeoutMs: 1000,
   });
   if (result.status !== 0) return null;
   const version = result.stdout.trim();

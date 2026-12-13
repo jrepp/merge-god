@@ -17,7 +17,6 @@
 
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 
@@ -671,17 +670,18 @@ export async function main(): Promise<boolean> {
   }
 
   try {
-    const conn = new DatabaseSync(dbPath);
-    const row = conn.prepare("SELECT COUNT(*) AS count FROM pr_context").get() as
-      | { count: number }
-      | undefined;
-    const count = row?.count ?? 0;
-    conn.close();
-    if (count === 0) {
-      logJson("warning", {
-        warning: "Database has no PR context data",
-        hint: "Run pr-loop.py to populate the database with PR data",
-      });
+    const checkStore = new SyncStore(dbPath);
+    try {
+      await checkStore.initialize();
+      const stats = await checkStore.getStatistics();
+      if ((stats.cached_pr_contexts ?? 0) === 0) {
+        logJson("warning", {
+          warning: "Database has no PR context data",
+          hint: "Run 'merge-god scan' to populate the database with PR data",
+        });
+      }
+    } finally {
+      checkStore.close();
     }
   } catch (e) {
     logJson("warning", {

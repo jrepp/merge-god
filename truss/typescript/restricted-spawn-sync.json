@@ -9,7 +9,6 @@
   "except": [
     "execution_policy.ts",
     "command_runner.ts",
-    "coordination.ts",
     "packages/github-sync/src/git-client.ts",
     "packages/github-sync/src/forge/github.ts",
     "packages/workflow-ir-core/src/index.ts"

@@ -13,11 +13,11 @@
  */
 
 import { existsSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 
 import { SyncStore } from "@merge-god/github-sync";
+import { AppStore } from "../app_store";
 import { ProcessValidationResults, ValidationResult } from "../types";
 import { prAgentContextFromDict } from "../pr_agent_context_model";
 import { validateAgentReplayContext } from "../pr_context_validation_model";
@@ -43,22 +43,11 @@ export function validateDatabaseSchema(db: SyncStore): [boolean, string[]] {
       "branch_states",
       "pr_context",
     ];
-    let conn: DatabaseSync;
+    const store = new AppStore(db.dbPath);
     try {
-      conn = new DatabaseSync(db.dbPath);
-    } catch (e) {
-      return [false, [`Database schema validation failed: ${errMsg(e)}`]];
-    }
-    try {
-      for (const table of tables) {
-        try {
-          conn.prepare(`SELECT COUNT(*) FROM ${table}`).get();
-        } catch (e) {
-          errors.push(`Table '${table}' is missing or invalid: ${errMsg(e)}`);
-        }
-      }
+      errors.push(...store.validateTables(tables));
     } finally {
-      conn.close();
+      store.close();
     }
     return [errors.length === 0, errors];
   } catch (e) {
