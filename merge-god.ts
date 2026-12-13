@@ -14,7 +14,7 @@
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { parseArgs } from "node:util";
-import { DatabaseSync } from "node:sqlite";
+import { AppStore } from "./app_store";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import chalk from "chalk";
@@ -800,12 +800,12 @@ function cmdStatus(g: GlobalArgs): number {
     const sizeKb = statSync(dbPath).size / 1024;
     if (!jsonMode) logText(`Database: ${dbPath} (${sizeKb.toFixed(1)} KB)`, "success");
     try {
-      const db = new DatabaseSync(dbPath, { readOnly: true });
+      const store = new AppStore(dbPath, { readOnly: true });
       try {
-        const prCount = countRows(db, "pr_context");
-        const sessionCount = countRows(db, "agent_sessions");
-        const runCount = countRows(db, "orchestration_runs");
-        const actionCount = countRows(db, "agent_actions");
+        const prCount = store.countTableRows("pr_context");
+        const sessionCount = store.countTableRows("agent_sessions");
+        const runCount = store.countTableRows("orchestration_runs");
+        const actionCount = store.countTableRows("agent_actions");
         payload["database"] = {
           path: dbPath,
           exists: true,
@@ -822,7 +822,7 @@ function cmdStatus(g: GlobalArgs): number {
           logText(`  Total actions: ${actionCount}`, "info");
         }
       } finally {
-        db.close();
+        store.close();
       }
     } catch (e) {
       if (!jsonMode) logText(`  Warning: Could not read database: ${errMsg(e)}`, "warning");
@@ -863,15 +863,6 @@ function cmdStatus(g: GlobalArgs): number {
   }
 
   return 0;
-}
-
-function countRows(db: DatabaseSync, table: string): number {
-  try {
-    const row = db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get() as { count: number } | undefined;
-    return row?.count ?? 0;
-  } catch {
-    return 0;
-  }
 }
 
 function isKeyboardInterrupt(e: unknown): boolean {

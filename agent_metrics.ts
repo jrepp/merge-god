@@ -7,7 +7,7 @@
  * calls, tasks, and workflow outcomes without touching the agent stack.
  */
 
-import { DatabaseSync } from "node:sqlite";
+import { AppStore } from "./app_store";
 
 import type { MetricsRegistry } from "./metrics_server";
 
@@ -83,9 +83,9 @@ export function registerAgentMetrics(registry: MetricsRegistry, options: AgentMe
     "counter",
   );
 
-  let db: DatabaseSync;
+  let store: AppStore;
   try {
-    db = new DatabaseSync(options.dbPath, { readOnly: true });
+    store = new AppStore(options.dbPath, { readOnly: true });
   } catch {
     return; // Database unavailable; agent metrics stay at zero rather than failing the loop.
   }
@@ -95,20 +95,7 @@ export function registerAgentMetrics(registry: MetricsRegistry, options: AgentMe
 
   const drain = (): void => {
     try {
-      // A shared state database stores runs from every repository; scope this
-      // loop's counters to its own runs. When unfiltered, totals are global.
-      const repoFilter = options.repoName;
-      const events = (repoFilter
-        ? db
-            .prepare(
-              "SELECT e.rowid AS rid, e.event_type, e.payload FROM trajectory_events e" +
-                " JOIN orchestration_runs o ON e.run_id = o.run_id" +
-                " WHERE e.rowid > ? AND o.repo_name = ? ORDER BY e.rowid",
-            )
-            .all(lastEventRowid, repoFilter)
-        : db
-            .prepare("SELECT rowid AS rid, event_type, payload FROM trajectory_events WHERE rowid > ? ORDER BY rowid")
-            .all(lastEventRowid)) as unknown as TrajectoryRow[];
+      const { events, sessions } = store.readAgentMetricsDelta(lastEventRowid, lastSessionId, options.repoName);
       for (const event of events) {
         lastEventRowid = Math.max(lastEventRowid, Number(event.rid) || lastEventRowid);
         let payload: Record<string, unknown> = {};
@@ -162,19 +149,6 @@ export function registerAgentMetrics(registry: MetricsRegistry, options: AgentMe
         }
       }
 
-      const sessions = (repoFilter
-        ? db
-            .prepare(
-              "SELECT id, input_tokens, output_tokens, total_tokens, api_calls, tasks_completed, tasks_failed" +
-                " FROM agent_sessions WHERE id > ? AND repo_name = ? ORDER BY id",
-            )
-            .all(lastSessionId, repoFilter)
-        : db
-            .prepare(
-              "SELECT id, input_tokens, output_tokens, total_tokens, api_calls, tasks_completed, tasks_failed" +
-                " FROM agent_sessions WHERE id > ? ORDER BY id",
-            )
-            .all(lastSessionId)) as unknown as SessionRow[];
       for (const session of sessions) {
         lastSessionId = Math.max(lastSessionId, Number(session.id) || lastSessionId);
         const tokens: ReadonlyArray<[string, unknown]> = [

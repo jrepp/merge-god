@@ -8,10 +8,7 @@
   ],
   "except": [
     "app_store.ts",
-    "packages/github-sync/src/store.ts",
-    "agent_metrics.ts",
-    "merge-god.ts",
-    "pr_workflow_cli.ts"
+    "packages/github-sync/src/store.ts"
   ],
   "module": "node:sqlite",
   "name": "DatabaseSync",

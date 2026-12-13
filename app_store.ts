@@ -192,24 +192,29 @@ export class AppStore {
    *
    * @param dbPath Path to the SQLite database file.
    */
-  constructor(dbPath: string) {
+  constructor(dbPath: string, options?: { readOnly?: boolean }) {
     this.dbPath = dbPath;
-    this.db = new DatabaseSync(dbPath);
+    const readOnly = options?.readOnly === true;
+    this.db = readOnly ? new DatabaseSync(dbPath, { readOnly: true }) : new DatabaseSync(dbPath);
     const inMemory = dbPath.trim() === ":memory:" || dbPath.includes("mode=memory");
     // Apply busy_timeout first so subsequent WAL/schema PRAGMAs wait instead of failing immediately.
     this.db.exec("PRAGMA busy_timeout = 10000;");
     // node:sqlite defaults to foreign_keys=ON; match the original semantics
     // (the schema references columns that lack a UNIQUE constraint).
     this.db.exec("PRAGMA foreign_keys = OFF;");
-    if (!inMemory) {
-      this.db.exec("PRAGMA journal_mode = WAL;");
+    if (!readOnly) {
+      if (!inMemory) {
+        this.db.exec("PRAGMA journal_mode = WAL;");
+      }
+      this.db.exec("PRAGMA synchronous = NORMAL;");
+      this.db.exec("PRAGMA cache_size = -64000;");
+      this.db.exec("PRAGMA temp_store = MEMORY;");
+      this.db.exec("PRAGMA wal_autocheckpoint = 1000;");
     }
-    this.db.exec("PRAGMA synchronous = NORMAL;");
-    this.db.exec("PRAGMA cache_size = -64000;");
-    this.db.exec("PRAGMA temp_store = MEMORY;");
-    this.db.exec("PRAGMA wal_autocheckpoint = 1000;");
     this.writeQueue = new SerializedSqliteWriteQueue<DatabaseSync>(this.db);
-    this.initialize();
+    if (!readOnly) {
+      this.initialize();
+    }
   }
 
   /** Enqueue an async transactional write through the dedicated write queue. */
@@ -3773,5 +3778,96 @@ export class AppStore {
       }
     }
     return errors;
+  }
+
+  /** Safely count rows in a named table (returns 0 if missing). */
+  countTableRows(table: string): number {
+    if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(table)) return 0;
+    try {
+      const row = this.db.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get() as { count?: number } | undefined;
+      return Number(row?.count ?? 0);
+    } catch {
+      return 0;
+    }
+  }
+
+  /** Find the latest active compatibility-v1 workflow resume target for a repo/PR. */
+  findCompatibilityResumeTarget(
+    repoName: string,
+    requestedPr: number | null,
+  ): { run_id: string; pr_number: number } | null {
+    const prPredicate = requestedPr === null ? "" : "AND wi.number = ?";
+    const params: Array<string | number> = [repoName];
+    if (requestedPr !== null) params.push(requestedPr);
+    const row = this.db.prepare(
+      `SELECT r.run_id, wi.number AS pr_number
+       FROM orchestration_runs r
+       JOIN worksets ws ON ws.run_id = r.run_id
+       JOIN work_items wi ON wi.workset_id = ws.workset_id
+       JOIN activities a ON a.run_id = r.run_id AND a.work_item_id = wi.work_item_id
+       WHERE r.repo_name = ? ${prPredicate}
+         AND r.strategy_version = 'compatibility-v1'
+         AND r.status IN ('created', 'surveying', 'planning', 'executing', 'waiting')
+         AND a.parent_activity_id IS NULL
+         AND a.status IN ('created', 'ready', 'claimed', 'running')
+       ORDER BY r.started_at DESC, a.created_at
+       LIMIT 1`,
+    ).get(...params) as { run_id?: unknown; pr_number?: unknown } | undefined;
+    if (!row || typeof row.run_id !== "string" || typeof row.pr_number !== "number") return null;
+    return { run_id: row.run_id, pr_number: row.pr_number };
+  }
+
+  /** Read incremental trajectory events and agent_sessions for Prometheus agent metrics. */
+  readAgentMetricsDelta(
+    afterEventRowid: number,
+    afterSessionId: number,
+    repoName?: string,
+  ): {
+    events: Array<{ rid: number; event_type: string; payload: string }>;
+    sessions: Array<{
+      id: number;
+      input_tokens: number | null;
+      output_tokens: number | null;
+      total_tokens: number | null;
+      api_calls: number | null;
+      tasks_completed: number | null;
+      tasks_failed: number | null;
+    }>;
+  } {
+    const events = (repoName
+      ? this.db
+          .prepare(
+            "SELECT e.rowid AS rid, e.event_type, e.payload FROM trajectory_events e" +
+              " JOIN orchestration_runs o ON e.run_id = o.run_id" +
+              " WHERE e.rowid > ? AND o.repo_name = ? ORDER BY e.rowid",
+          )
+          .all(afterEventRowid, repoName)
+      : this.db
+          .prepare("SELECT rowid AS rid, event_type, payload FROM trajectory_events WHERE rowid > ? ORDER BY rowid")
+          .all(afterEventRowid)) as Array<{ rid: number; event_type: string; payload: string }>;
+
+    const sessions = (repoName
+      ? this.db
+          .prepare(
+            "SELECT id, input_tokens, output_tokens, total_tokens, api_calls, tasks_completed, tasks_failed" +
+              " FROM agent_sessions WHERE id > ? AND repo_name = ? ORDER BY id",
+          )
+          .all(afterSessionId, repoName)
+      : this.db
+          .prepare(
+            "SELECT id, input_tokens, output_tokens, total_tokens, api_calls, tasks_completed, tasks_failed" +
+              " FROM agent_sessions WHERE id > ? ORDER BY id",
+          )
+          .all(afterSessionId)) as Array<{
+      id: number;
+      input_tokens: number | null;
+      output_tokens: number | null;
+      total_tokens: number | null;
+      api_calls: number | null;
+      tasks_completed: number | null;
+      tasks_failed: number | null;
+    }>;
+
+    return { events, sessions };
   }
 }

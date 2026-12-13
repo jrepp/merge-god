@@ -4,7 +4,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { AppStore } from "./app_store";
 import { parseArgs } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -59,29 +59,11 @@ function validateTargetIdentity(repoPath: string, expectedRepo: string | null): 
 
 function findResumeTarget(dbPath: string, repoName: string, requestedPr: number | null): ResumeTarget | null {
   if (!existsSync(dbPath)) return null;
-  const db = new DatabaseSync(dbPath, { readOnly: true });
+  const store = new AppStore(dbPath, { readOnly: true });
   try {
-    const prPredicate = requestedPr === null ? "" : "AND wi.number = ?";
-    const params: Array<string | number> = [repoName];
-    if (requestedPr !== null) params.push(requestedPr);
-    const row = db.prepare(
-      `SELECT r.run_id, wi.number AS pr_number
-       FROM orchestration_runs r
-       JOIN worksets ws ON ws.run_id = r.run_id
-       JOIN work_items wi ON wi.workset_id = ws.workset_id
-       JOIN activities a ON a.run_id = r.run_id AND a.work_item_id = wi.work_item_id
-       WHERE r.repo_name = ? ${prPredicate}
-         AND r.strategy_version = 'compatibility-v1'
-         AND r.status IN ('created', 'surveying', 'planning', 'executing', 'waiting')
-         AND a.parent_activity_id IS NULL
-         AND a.status IN ('created', 'ready', 'claimed', 'running')
-       ORDER BY r.started_at DESC, a.created_at
-       LIMIT 1`,
-    ).get(...params) as { run_id?: unknown; pr_number?: unknown } | undefined;
-    if (!row || typeof row.run_id !== "string" || typeof row.pr_number !== "number") return null;
-    return { run_id: row.run_id, pr_number: row.pr_number };
+    return store.findCompatibilityResumeTarget(repoName, requestedPr);
   } finally {
-    db.close();
+    store.close();
   }
 }
 
