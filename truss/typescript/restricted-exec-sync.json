@@ -1,0 +1,13 @@
+{
+  "files": [
+    "*.ts",
+    "agents/**/*.ts",
+    "merge_god/**/*.ts",
+    "pi/**/*.ts",
+    "packages/*/src/**/*.{ts,tsx}"
+  ],
+  "except": [],
+  "module": "node:child_process",
+  "name": "execSync",
+  "reason": "Use ExecutionPolicy.runCommandSync or spawn with explicit argument arrays instead of shell-invoking execSync."
+}

@@ -1,0 +1,16 @@
+{
+  "files": [
+    "pr_state.ts",
+    "pr_processor_model.ts",
+    "pr_prompt.ts",
+    "prometheus_metrics.ts",
+    "sqlite_write_queue.ts",
+    "dashboard_projections.ts",
+    "dashboard_event_model.ts",
+    "online_analysis.ts"
+  ],
+  "except": [],
+  "module": "node:fs",
+  "name": "readFileSync",
+  "reason": "Pure domain, projection, and analytics models must stay free of direct filesystem I/O so they remain deterministic and unit-testable."
+}
