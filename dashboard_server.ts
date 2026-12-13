@@ -272,12 +272,32 @@ export async function startDashboardServer(
         sendJson(res, 400, { error: err instanceof Error ? err.message : "Invalid body" });
         return;
       }
-      const raw = body["workers"];
-      if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 0) {
+      const rawWorkers = body["workers"];
+      const rawPattern = body["run_pattern"];
+      const rawRetryLimit = body["retry_limit"];
+      const hasWorkers = rawWorkers !== undefined;
+      const hasPattern = rawPattern !== undefined;
+
+      if (!hasWorkers && !hasPattern) {
+        sendJson(res, 400, { error: "Field 'workers' or 'run_pattern' is required" });
+        return;
+      }
+      if (hasWorkers && (typeof rawWorkers !== "number" || !Number.isInteger(rawWorkers) || rawWorkers < 0)) {
         sendJson(res, 400, { error: "Field 'workers' (non-negative integer) is required" });
         return;
       }
-      sendJson(res, 200, { ok: true, ...controller.setWorkerCount(raw) });
+      if (hasPattern && rawPattern !== "failover" && rawPattern !== "retry" && rawPattern !== "side_by_side") {
+        sendJson(res, 400, { error: "Field 'run_pattern' must be one of: failover, retry, side_by_side" });
+        return;
+      }
+      if (hasWorkers) {
+        controller.setWorkerCount(rawWorkers as number);
+      }
+      if (hasPattern) {
+        const retryLimit = typeof rawRetryLimit === "number" && Number.isInteger(rawRetryLimit) ? rawRetryLimit : undefined;
+        controller.setRunPattern(rawPattern as "failover" | "retry" | "side_by_side", retryLimit);
+      }
+      sendJson(res, 200, { ok: true, ...controller.getWorkerPoolStatus() });
       return;
     }
 

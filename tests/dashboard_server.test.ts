@@ -7,6 +7,7 @@ import path from "node:path";
 import {
   DashboardController,
   parseWorkerProfiles,
+  planWorkerDispatch,
   processFailureReason,
   resolveWorkerProfileWithFailover,
   workerProfileKey,
@@ -336,6 +337,25 @@ describe("dashboard runtime + HTTP/SSE server", () => {
       const metricsJson = (await metricsRes.json()) as { count: number; metrics: unknown[] };
       assert.equal(Array.isArray(metricsJson.metrics), true);
 
+      // Online run pattern switching (failover | retry | side_by_side)
+      const switchPattern = await fetch(`${server.url}/api/workers`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ run_pattern: "side_by_side", retry_limit: 3 }),
+      });
+      assert.equal(switchPattern.status, 200);
+      const switchJson = (await switchPattern.json()) as { ok: boolean; run_pattern: string; retry_limit: number };
+      assert.equal(switchJson.ok, true);
+      assert.equal(switchJson.run_pattern, "side_by_side");
+      assert.equal(switchJson.retry_limit, 3);
+
+      const badPattern = await fetch(`${server.url}/api/workers`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ run_pattern: "unknown_mode" }),
+      });
+      assert.equal(badPattern.status, 400);
+
       abort.abort();
     } finally {
       controller.stopAll();
@@ -367,5 +387,39 @@ describe("dashboard runtime + HTTP/SSE server", () => {
     );
     assert.equal(allFailed.profile?.model, "model-2");
     assert.equal(allFailed.failedOver, true);
+
+    // Retry pattern stays on primary up to retryLimit, then fails over
+    const retry1 = planWorkerDispatch({
+      pattern: "retry",
+      slotIndex: 0,
+      profiles,
+      failureCounts: new Map([["provider-a/model-1", 1]]),
+      retryLimit: 2,
+    });
+    assert.equal(retry1.primary?.model, "model-1");
+    assert.equal(retry1.retryingSame, true);
+    assert.equal(retry1.failedOver, false);
+
+    const retryExhausted = planWorkerDispatch({
+      pattern: "retry",
+      slotIndex: 0,
+      profiles,
+      failureCounts: new Map([["provider-a/model-1", 2]]),
+      retryLimit: 2,
+    });
+    assert.equal(retryExhausted.primary?.model, "model-2");
+    assert.equal(retryExhausted.failedOver, true);
+
+    // Side-by-side pattern runs primary + shadow profiles
+    const sideBySide = planWorkerDispatch({
+      pattern: "side_by_side",
+      slotIndex: 0,
+      profiles,
+      failureCounts: new Map(),
+      retryLimit: 2,
+    });
+    assert.equal(sideBySide.primary?.model, "model-1");
+    assert.equal(sideBySide.shadowProfiles.length, 1);
+    assert.equal(sideBySide.shadowProfiles[0]?.model, "model-2");
   });
 });

@@ -48,6 +48,7 @@ import {
   type RepoStatsSnapshot,
   type WorkerPoolSnapshot,
   type WorkerProfileSnapshot,
+  type WorkerRunPattern,
   type WorkflowStateSnapshotDto,
 } from "./dashboard_projections";
 import { prQueueInfoFromPullRequest, prQueueInfoFromRecord, type PrQueueDisplayInfo } from "./pr_queue_display_model";
@@ -300,6 +301,73 @@ export function resolveWorkerProfileWithFailover(
   // All profiles have failed at least once: rotate to the next profile to avoid sticking.
   const rotated = profiles[(primaryIdx + 1) % profiles.length]!;
   return { profile: rotated, failedOver: profiles.length > 1 };
+}
+
+export function parseWorkerRunPattern(raw: unknown): WorkerRunPattern {
+  if (raw === "retry" || raw === "side_by_side" || raw === "failover") return raw;
+  return "failover";
+}
+
+export interface WorkerDispatchPlan {
+  primary: WorkerProfileSnapshot | null;
+  shadowProfiles: WorkerProfileSnapshot[];
+  failedOver: boolean;
+  retryingSame: boolean;
+}
+
+/**
+ * Resolve which model profile(s) to run for a repository pass according to the
+ * active online run pattern (`failover`, `retry`, or `side_by_side`).
+ */
+export function planWorkerDispatch(input: {
+  pattern: WorkerRunPattern;
+  slotIndex: number;
+  profiles: readonly WorkerProfileSnapshot[];
+  failureCounts: ReadonlyMap<string, number>;
+  retryLimit: number;
+}): WorkerDispatchPlan {
+  const { pattern, slotIndex, profiles, failureCounts, retryLimit } = input;
+  if (profiles.length === 0) {
+    return { primary: null, shadowProfiles: [], failedOver: false, retryingSame: false };
+  }
+  const primaryIdx = ((slotIndex % profiles.length) + profiles.length) % profiles.length;
+  const primary = profiles[primaryIdx]!;
+  const primaryKey = workerProfileKey(primary);
+  const primaryFails = failureCounts.get(primaryKey) ?? 0;
+
+  if (pattern === "side_by_side") {
+    const shadowProfiles = profiles.filter((_, i) => i !== primaryIdx);
+    return { primary, shadowProfiles, failedOver: false, retryingSame: false };
+  }
+
+  if (pattern === "retry") {
+    const limit = Math.max(1, retryLimit);
+    if (primaryFails < limit) {
+      return { primary, shadowProfiles: [], failedOver: false, retryingSame: primaryFails > 0 };
+    }
+    for (let offset = 1; offset < profiles.length; offset++) {
+      const candidate = profiles[(primaryIdx + offset) % profiles.length]!;
+      const fails = failureCounts.get(workerProfileKey(candidate)) ?? 0;
+      if (fails < limit) {
+        return { primary: candidate, shadowProfiles: [], failedOver: true, retryingSame: fails > 0 };
+      }
+    }
+    const rotated = profiles[(primaryIdx + 1) % profiles.length]!;
+    return { primary: rotated, shadowProfiles: [], failedOver: profiles.length > 1, retryingSame: false };
+  }
+
+  // Default: failover
+  const failedKeys = new Set<string>();
+  for (const [k, cnt] of failureCounts.entries()) {
+    if (cnt > 0) failedKeys.add(k);
+  }
+  const resolved = resolveWorkerProfileWithFailover(slotIndex, profiles, failedKeys);
+  return {
+    primary: resolved.profile,
+    shadowProfiles: [],
+    failedOver: resolved.failedOver,
+    retryingSame: false,
+  };
 }
 
 export interface RepoMonitorChangeEvent {
@@ -777,13 +845,13 @@ export class RepoMonitor {
   }
 
   /** Run a single bounded pr-loop pass (used by internal worker-pool mode). */
-  runBoundedPass(extraEnv?: Record<string, string>): Promise<number> {
+  runBoundedPass(extraEnv?: Record<string, string>, extraArgs: string[] = []): Promise<number> {
     if (!this.enabled) {
       this.status = "disabled";
       return Promise.resolve(0);
     }
     return new Promise((resolvePass) => {
-      const args = ["--import", "tsx", this.scriptPath, this.path, "--max-iterations", "1"];
+      const args = ["--import", "tsx", this.scriptPath, this.path, "--max-iterations", "1", ...extraArgs];
       if (this.repo) args.push("--repo", this.repo);
       if (this.dbPath) args.push("--db", this.dbPath);
       if (this.watchIssues) args.push("--watch-issues");
@@ -1589,7 +1657,9 @@ export class DashboardController {
   private dispatchCursor = 0;
   private readonly inFlightRepos = new Set<string>();
   private workerProfiles: WorkerProfileSnapshot[] = [];
-  private readonly failedProfilesByRepo = new Map<string, Set<string>>();
+  private runPattern: WorkerRunPattern = "failover";
+  private retryLimit = 2;
+  private readonly failedProfileCountsByRepo = new Map<string, Map<string, number>>();
   private readonly inMemoryModelAttempts: Array<{
     provider: string;
     model: string;
@@ -1693,6 +1763,10 @@ export class DashboardController {
 
     const doormatConfig = asRecord(cfg["doormat"]);
     this.workerProfiles = parseWorkerProfiles(cfg["worker_profiles"]);
+    this.runPattern = parseWorkerRunPattern(cfg["run_pattern"]);
+    if (typeof cfg["worker_retry_limit"] === "number" && Number.isInteger(cfg["worker_retry_limit"]) && cfg["worker_retry_limit"] >= 1) {
+      this.retryLimit = cfg["worker_retry_limit"];
+    }
     if (this.workerProfiles.length > 0) {
       this.logWriter?.log(
         `Loaded ${this.workerProfiles.length} worker profile(s): ${this.workerProfiles.map(workerProfileKey).join(", ")}`,
@@ -1813,10 +1887,23 @@ export class DashboardController {
       target_workers: this.targetWorkers,
       active_workers: this.activeWorkerLoops,
       max_workers: maxWorkers,
+      run_pattern: this.runPattern,
+      retry_limit: this.retryLimit,
       profiles: this.workerProfiles,
       metrics: this.getModelProviderMetrics(),
       eval_runs: this.getModelEvalRuns(),
     };
+  }
+
+  /** Dynamically update online worker run pattern and/or retry limit without restart. */
+  setRunPattern(pattern: WorkerRunPattern, retryLimit?: number): WorkerPoolSnapshot {
+    this.runPattern = parseWorkerRunPattern(pattern);
+    if (typeof retryLimit === "number" && Number.isInteger(retryLimit) && retryLimit >= 1 && retryLimit <= 10) {
+      this.retryLimit = retryLimit;
+    }
+    this.logWriter?.log(`Updated online worker run pattern to '${this.runPattern}' (retry_limit=${this.retryLimit})`);
+    this.scheduleNotify("run_pattern_updated", true);
+    return this.getWorkerPoolStatus();
   }
 
   getModelEvalRuns(): ModelEvalRunSnapshot[] {
@@ -1995,11 +2082,12 @@ export class DashboardController {
 
     if (profile) {
       if (success) {
-        this.failedProfilesByRepo.delete(repoName);
+        this.failedProfileCountsByRepo.delete(repoName);
       } else {
-        const failed = this.failedProfilesByRepo.get(repoName) ?? new Set<string>();
-        failed.add(workerProfileKey(profile));
-        this.failedProfilesByRepo.set(repoName, failed);
+        const counts = this.failedProfileCountsByRepo.get(repoName) ?? new Map<string, number>();
+        const key = workerProfileKey(profile);
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+        this.failedProfileCountsByRepo.set(repoName, counts);
       }
     }
 
@@ -2041,14 +2129,25 @@ export class DashboardController {
           await new Promise((r) => setTimeout(r, Math.max(1000, this.passDelaySeconds * 1000)));
           continue;
         }
-        const failedSet = this.failedProfilesByRepo.get(monitor.name) ?? new Set<string>();
-        const { profile, failedOver } = resolveWorkerProfileWithFailover(slotIndex, this.workerProfiles, failedSet);
+        const failureCounts = this.failedProfileCountsByRepo.get(monitor.name) ?? new Map<string, number>();
+        const plan = planWorkerDispatch({
+          pattern: this.runPattern,
+          slotIndex,
+          profiles: this.workerProfiles,
+          failureCounts,
+          retryLimit: this.retryLimit,
+        });
+        const profile = plan.primary;
         const extraEnv: Record<string, string> | undefined = profile
           ? { PI_PROVIDER: profile.provider, PI_MODEL: profile.model }
           : undefined;
-        if (profile && failedOver) {
+        if (profile && plan.failedOver) {
           this.logWriter?.log(
-            `Worker #${slotIndex + 1} failing over ${monitor.name} to ${workerProfileKey(profile)} (avoiding failed: ${[...failedSet].join(", ")})`,
+            `Worker #${slotIndex + 1} [${this.runPattern}] failing over ${monitor.name} to ${workerProfileKey(profile)}`,
+          );
+        } else if (profile && plan.retryingSame) {
+          this.logWriter?.log(
+            `Worker #${slotIndex + 1} [retry] retrying ${monitor.name} on ${workerProfileKey(profile)}`,
           );
         }
 
@@ -2071,6 +2170,30 @@ export class DashboardController {
               durationMs,
               success ? null : (monitor.status.startsWith("error") ? monitor.status : `exit code ${exitCode}`),
             );
+          }
+
+          // Side-by-side online comparison: execute shadow profiles in safe non-mutating --dry-run mode.
+          if (this.runPattern === "side_by_side" && plan.shadowProfiles.length > 0 && hadPrActivity) {
+            for (const shadow of plan.shadowProfiles) {
+              const shadowStart = Date.now();
+              this.logWriter?.log(
+                `Worker #${slotIndex + 1} [side_by_side] running non-mutating shadow comparison for ${monitor.name} on ${workerProfileKey(shadow)}`,
+              );
+              const shadowExit = await monitor.runBoundedPass(
+                { PI_PROVIDER: shadow.provider, PI_MODEL: shadow.model, MERGE_GOD_DRY_RUN: "1" },
+                ["--dry-run"],
+              );
+              const shadowDur = Date.now() - shadowStart;
+              const prNum = typeof monitor.current_pr === "number" ? monitor.current_pr : null;
+              this.recordModelPassOutcome(
+                monitor.name,
+                prNum,
+                shadow,
+                shadowExit === 0,
+                shadowDur,
+                shadowExit === 0 ? null : `shadow exit code ${shadowExit}`,
+              );
+            }
           }
         } finally {
           this.inFlightRepos.delete(monitor.name);

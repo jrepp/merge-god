@@ -31,6 +31,15 @@ export function SanctumOverviewPage({ snapshot, onNavigate, onRestartRepo }: San
   const workerProfiles = snapshot.worker_pool?.profiles ?? [];
   const modelMetrics = snapshot.worker_pool?.metrics ?? [];
   const modelEvals = snapshot.worker_pool?.eval_runs ?? [];
+  const activeRunPattern = snapshot.worker_pool?.run_pattern ?? "failover";
+
+  const handleSetRunPattern = async (pattern: "failover" | "retry" | "side_by_side") => {
+    await fetch("/api/workers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ run_pattern: pattern }),
+    });
+  };
 
   const handleRunEval = async () => {
     setRunningEval(true);
@@ -104,10 +113,29 @@ export function SanctumOverviewPage({ snapshot, onNavigate, onRestartRepo }: San
           title="Model Provider Pool & Comparison"
           subtitle="Side-by-side live PR telemetry + Promptfoo benchmark scores (auto-failover enabled)"
           right={
-            <div className="flex items-center gap-2 font-mono text-xs">
-              <span className="text-[var(--color-primary-bright)]">
-                {workerProfiles.length} profile{workerProfiles.length === 1 ? "" : "s"}
-              </span>
+            <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+              <div className="flex items-center border border-[var(--color-border)] bg-[var(--color-bg)] p-0.5" role="group" aria-label="Online run pattern">
+                {(
+                  [
+                    ["failover", "Failover"],
+                    ["retry", "Retry"],
+                    ["side_by_side", "Side-by-Side"],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => void handleSetRunPattern(id)}
+                    className={`px-2 py-0.5 text-[10px] uppercase transition ${
+                      activeRunPattern === id
+                        ? "bg-[var(--color-primary)]/20 text-[var(--color-primary-bright)]"
+                        : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
               {workerProfiles.length > 0 && (
                 <button
                   type="button"
