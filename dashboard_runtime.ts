@@ -111,6 +111,13 @@ function conciseFailureText(v: unknown): string {
 
 export function processFailureReason(data: Record<string, unknown>): string {
   const result = asRecord(data["result"]);
+  const rawReason = typeof data["reason"] === "string" ? data["reason"] : "";
+  const rawStderr = typeof data["stderr"] === "string" ? data["stderr"] : "";
+  const explicitBudgetReason = [rawReason, rawStderr]
+    .flatMap((s) => s.split(/\r?\n/).map((l) => l.trim()).filter(Boolean))
+    .reverse()
+    .find((line) => /^pi (?:tool-call budget exceeded|process timed out|watchdog:)/i.test(line));
+  if (explicitBudgetReason) return explicitBudgetReason;
   const candidates = [
     data["reason"],
     result["error"],
