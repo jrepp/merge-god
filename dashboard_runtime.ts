@@ -38,6 +38,7 @@ import {
   type AgentObservationSnapshot,
   type AgentTelemetrySnapshot,
   type DashboardSnapshot,
+  type ModelEvalRunSnapshot,
   type ModelProviderMetricSnapshot,
   type NotificationSnapshot,
   type PendingConfirmationSnapshot,
@@ -1814,7 +1815,44 @@ export class DashboardController {
       max_workers: maxWorkers,
       profiles: this.workerProfiles,
       metrics: this.getModelProviderMetrics(),
+      eval_runs: this.getModelEvalRuns(),
     };
+  }
+
+  getModelEvalRuns(): ModelEvalRunSnapshot[] {
+    if (!this.db) return [];
+    try {
+      return this.db.appStore.listLatestModelEvalRuns();
+    } catch {
+      return [];
+    }
+  }
+
+  getModelEvalHistory(limit = 50): ModelEvalRunSnapshot[] {
+    if (!this.db) return [];
+    try {
+      return this.db.appStore.listModelEvalHistory(limit);
+    } catch {
+      return [];
+    }
+  }
+
+  triggerModelEvalRun(): { started: boolean; reason?: string } {
+    if (this.workerProfiles.length === 0) {
+      return { started: false, reason: "No worker_profiles configured" };
+    }
+    const evalScript = resolve(dirname(this.scriptPath), "model_eval.ts");
+    const args = ["--import", "tsx", evalScript, this.configPath];
+    if (this.dbPath) args.push("--db", this.dbPath);
+    const child = spawn(process.execPath, args, {
+      cwd: dirname(this.scriptPath),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    child.on("exit", (code) => {
+      this.logWriter?.log(`Model comparison eval finished (exit=${code ?? -1})`);
+      this.scheduleNotify("model_eval_complete", true);
+    });
+    return { started: true };
   }
 
   getModelProviderMetrics(): ModelProviderMetricSnapshot[] {

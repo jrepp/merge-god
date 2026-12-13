@@ -264,12 +264,27 @@ export interface ModelProviderMetricSnapshot {
   last_error: string | null;
 }
 
+export interface ModelEvalRunSnapshot {
+  id: number;
+  provider: string;
+  model: string;
+  eval_suite: string;
+  total_tests: number;
+  passed_tests: number;
+  failed_tests: number;
+  pass_rate: number;
+  avg_latency_ms: number;
+  total_tokens: number;
+  created_at: string;
+}
+
 export interface WorkerPoolSnapshot {
   target_workers: number;
   active_workers: number;
   max_workers: number;
   profiles?: WorkerProfileSnapshot[];
   metrics?: ModelProviderMetricSnapshot[];
+  eval_runs?: ModelEvalRunSnapshot[];
 }
 
 export interface NotificationSnapshot {
