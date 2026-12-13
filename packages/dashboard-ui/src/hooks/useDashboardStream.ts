@@ -32,7 +32,7 @@ async function postJson(url: string, body?: Record<string, unknown>): Promise<vo
 
 export function useDashboardStream(): DashboardStreamState {
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
-  const [status, setStatus] = useState<StreamStatus>("connecting");
+  const [connection, setConnection] = useState<Exclude<StreamStatus, "paused">>("connecting");
   const [paused, setPausedState] = useState(false);
   const [lastError, setLastError] = useState<string | null>(null);
   const pausedRef = useRef(false);
@@ -44,9 +44,6 @@ export function useDashboardStream(): DashboardStreamState {
     if (!next && bufferedRef.current) {
       setSnapshot(bufferedRef.current);
       bufferedRef.current = null;
-      setStatus("connected");
-    } else if (next) {
-      setStatus("paused");
     }
   }, []);
 
@@ -57,18 +54,18 @@ export function useDashboardStream(): DashboardStreamState {
     source.addEventListener("open", () => {
       if (!active) return;
       setLastError(null);
-      setStatus(pausedRef.current ? "paused" : "connected");
+      setConnection("connected");
     });
 
     source.addEventListener("snapshot", (ev: MessageEvent<string>) => {
       if (!active) return;
       try {
         const next = JSON.parse(ev.data) as DashboardSnapshot;
+        setConnection("connected");
         if (pausedRef.current) {
           bufferedRef.current = next;
         } else {
           setSnapshot(next);
-          setStatus("connected");
         }
       } catch (err) {
         setLastError(err instanceof Error ? err.message : "Failed to parse SSE payload");
@@ -77,9 +74,7 @@ export function useDashboardStream(): DashboardStreamState {
 
     source.addEventListener("error", () => {
       if (!active) return;
-      if (!pausedRef.current) {
-        setStatus("reconnecting");
-      }
+      setConnection("reconnecting");
     });
 
     return () => {
@@ -118,7 +113,7 @@ export function useDashboardStream(): DashboardStreamState {
 
   return {
     snapshot,
-    status,
+    status: paused ? "paused" : connection,
     paused,
     lastError,
     setPaused,

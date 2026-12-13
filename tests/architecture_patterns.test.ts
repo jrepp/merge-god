@@ -1,7 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
 import path from "node:path";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
@@ -31,7 +30,12 @@ const CANONICAL_MERGE_GOD_TOKENS = [
   "--color-primary",
   "--color-primary-bright",
   "--color-primary-dim",
+  "--color-cyan",
+  "--color-green",
+  "--color-amber",
+  "--color-red",
   "--gradient-brand",
+  "--gradient-brand-soft",
   "--font-sans",
   "--font-mono",
   "--radius-sm",
@@ -87,34 +91,53 @@ describe("overtruss-web & TypeScript architecture controls", () => {
     }
   });
 
-  test("overtruss-web.json declares merge-god type scale, weights, and token prefixes", () => {
-    const raw = readFileSync(path.join(REPO_ROOT, "overtruss-web.json"), "utf8");
-    const cfg = JSON.parse(raw) as {
-      "font-sizes": string[];
-      "font-weights": number[];
-      "token-prefixes": string[];
-      exclude: string[];
+  test("shared text colors maintain readable contrast on each dashboard and site surface", () => {
+    const tokens = parseRootCssTokens(readFileSync(path.join(REPO_ROOT, "packages/dashboard-ui/src/index.css"), "utf8"));
+    const luminance = (name: string) => {
+      const color = tokens.get(`--color-${name}`);
+      assert.ok(color && /^#[0-9a-f]{6}$/i.test(color), `Expected a hex color for ${name}`);
+      const channel = (offset: number) => {
+        const value = Number.parseInt(color.slice(offset, offset + 2), 16) / 255;
+        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
     };
-    assert.ok(Array.isArray(cfg["font-sizes"]) && cfg["font-sizes"].length > 0);
-    assert.ok(Array.isArray(cfg["font-weights"]) && cfg["font-weights"].includes(400));
-    assert.ok(Array.isArray(cfg["token-prefixes"]) && cfg["token-prefixes"].includes("--color-"));
-    assert.ok(cfg.exclude.includes("site/dist"));
-    assert.ok(cfg.exclude.includes("packages/dashboard-ui/dist"));
+    const inks = ["text", "text-muted", "text-subtle", "primary", "primary-bright", "green", "amber", "cyan", "red"];
+    for (const surface of ["bg", "bg-elevated", "surface", "surface-2"]) {
+      for (const ink of inks) {
+        const contrast = (luminance(ink) + 0.05) / (luminance(surface) + 0.05);
+        assert.ok(contrast >= 4.5, `${ink} on ${surface} has only ${contrast.toFixed(2)}:1 contrast`);
+      }
+    }
+  });
 
-    // Run native overtruss-web binary when installed on PATH
-    const probe = spawnSync("overtruss-web", ["version"], { encoding: "utf8" });
-    if (probe.status === 0) {
-      for (const code of [
-        "css.design.type-scale",
-        "css.design.type-weight-set",
-        "css.design.tokens-defined",
-      ]) {
-        const res = spawnSync("overtruss-web", ["check", code, REPO_ROOT], { encoding: "utf8" });
-        assert.equal(
-          res.status,
-          0,
-          `overtruss-web check ${code} failed:\n${res.stdout}\n${res.stderr}`,
-        );
+  test("overtruss-web enforces the web design scales and checks every token prefix", () => {
+    const cfg = JSON.parse(readFileSync(path.join(REPO_ROOT, "overtruss-web.json"), "utf8"));
+    assert.deepEqual(cfg["font-sizes"], ["0.75rem", "0.875rem", "1rem", "1.125rem", "1.25rem", "1.5rem", "2rem", "2.5rem", "4rem"]);
+    assert.deepEqual(cfg["font-weights"], [400, 500, 600, 700]);
+    assert.equal(cfg["spacing-unit"], "0.25rem");
+    assert.deepEqual(cfg["spacing-allow"], ["1px", "2px"]);
+    assert.deepEqual(cfg["color-palette"], []);
+    assert.deepEqual(cfg["border-radii"], ["0px", "4px", "8px", "12px", "18px", "999px", "50%"]);
+    assert.deepEqual(cfg["grid-ratios"], [1, 2]);
+    assert.equal(cfg["token-prefixes"], undefined);
+    assert.deepEqual(cfg.exclude, ["site/dist", "site/.astro", "packages/dashboard-ui/dist"]);
+  });
+
+  test("dashboard utilities use named typography, token colors and grid spacing", () => {
+    const files = walkFiles(path.join(REPO_ROOT, "packages/dashboard-ui/src"), new Set([".tsx"]));
+    const offScale = [
+      /\btext-\[(?!var\()/,
+      /\bfont-(?:\[|thin\b|extralight\b|light\b|extrabold\b|black\b)/,
+      /\b(?:bg|text|border|from|via|to)-\[(?:#|rgba?\(|hsla?\()/,
+      /\b(?:rounded|grid-cols|grid-rows)-\[/,
+      /\b(?:[pm][xytrbl]?|gap(?:-[xy])?|space-[xy])-(?:\[|[1-9]\d*\.\d+)/,
+    ];
+    for (const file of files) {
+      const source = readFileSync(path.join(REPO_ROOT, file), "utf8");
+      for (const pattern of offScale) {
+        const match = source.match(pattern);
+        assert.ok(!match, `${file} contains an off-scale utility: ${match?.[0]}`);
       }
     }
   });

@@ -4,442 +4,234 @@ import { base } from "../lib/site";
 
 const repoUrl = "https://github.com/jrepp/merge-god";
 
-const features = [
+const labels = [
   {
-    icon: "loop",
-    title: "It watches the PR queue",
-    body: "merge-god scans each configured repo, finds PRs with the right labels, and keeps the last mile moving without a maintainer refreshing GitHub all afternoon.",
+    name: "for-landing",
+    title: "Land a pull request",
+    body: "The pi agent resolves conflicts, follows up on reviews and fixes failing checks. merge-god merges the PR when it’s ready.",
   },
   {
-    icon: "context",
-    title: "It builds the agent brief",
-    body: "Before pi acts, merge-god gathers the PR body, changed files, commits, review comments, CI state, conflicts, labels, and local repo state into one grounded work item.",
+    name: "for-review",
+    title: "Add a second review",
+    body: "Get the same fixes plus a pass for security, performance and code quality. The agent commits targeted improvements before merge.",
   },
   {
-    icon: "label",
-    title: "Labels are the control plane",
-    body: "No label means no action. `for-landing` says get it shipped. `for-review` asks for the quality pass before the merge button gets pressed.",
-  },
-  {
-    icon: "grid",
-    title: "It works across repos",
-    body: "The dashboard runs the same loop for many repositories, showing status, current PR, logs, and whether each repo is waiting, processing, blocked, or done.",
-  },
-  {
-    icon: "issue",
-    title: "It can start from issues",
-    body: "Issues labeled `for-impl` can become branches and PRs before the PR loop gets back to clearing existing work.",
-  },
-  {
-    icon: "bell",
-    title: "It leaves an audit trail",
-    body: "Every run records structured events, database state, agent sessions, file operations, and generated context so you can inspect what happened later.",
+    name: "for-impl",
+    title: "Start from an issue",
+    body: "With issue tracking enabled, the agent can turn a labeled issue into a branch and a pull request for review.",
   },
 ];
 
-const steps = [
-  {
-    n: "01",
-    title: "Select a labeled PR",
-    body: "Only PRs explicitly labeled for merge-god are eligible. This keeps automation opt-in and lets maintainers decide what should move.",
-  },
-  {
-    n: "02",
-    title: "Collect context and run pi",
-    body: "merge-god prepares the local checkout, gathers GitHub and git state, then hands a detailed task to pi through the bundled extension.",
-  },
-  {
-    n: "03",
-    title: "Verify, merge, continue",
-    body: "The agent fixes conflicts, review comments, or CI failures, then merge-god verifies the result, merges when possible, and advances to the next PR.",
-  },
-];
+const quickstart = `# Point to a local checkout
+npx merge-god@latest init \\
+  --repo /path/to/repo
 
-const quickstart = `# 1. Confirm prerequisites
-node --version
-gh --version
-pi --version
-
-# 2. Create config.yaml from the built-in template
-npx merge-god@latest init --repo /path/to/repo
-
-# 3. Verify auth, pi, and repo paths
+# Verify your setup
 npx merge-god@latest doctor
 
-# 4. Run the dashboard
+# Open the dashboard
 npx merge-god@latest dashboard`;
 ---
 
 <BaseLayout>
-  <!-- HERO -->
   <section class="hero">
-    <div class="container hero-grid">
-      <div class="hero-copy">
-        <span class="pill"><span class="dot"></span> Label-driven PR automation</span>
-        <h1>The tiny merge deity for <span class="gradient-text">tired PR queues</span>.</h1>
+    <div class="container split">
+      <div>
+        <span class="eyebrow">Pull request automation for GitHub</span>
+        <h1>Label a PR.<br /><span class="gradient-text">Let it land.</span></h1>
         <p class="lead">
-          merge-god is for repos where good work piles up behind boring last-mile chores:
-          rebase conflicts, review follow-ups, failing checks, and merge-button babysitting.
-          Label a PR, and merge-god gives pi the grounded context needed to finish the ritual.
+          merge-god puts a coding agent to work on conflicts, review comments and
+          failing checks. You choose the PRs and follow each run from one dashboard.
         </p>
-        <div class="hero-cta">
-          <a class="btn btn-primary" href={`${base}docs/quickstart/`}>
-            Get started
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
-          </a>
+        <div class="actions">
+          <a class="btn btn-primary" href={`${base}docs/quickstart/`}>Get started <span aria-hidden="true">→</span></a>
           <a class="btn btn-ghost" href={repoUrl} target="_blank" rel="noopener">View on GitHub</a>
         </div>
-        <ul class="hero-meta">
-          <li><span class="check"></span> TypeScript + Node 22</li>
-          <li><span class="check"></span> pi extension + coordination API</li>
-          <li><span class="check"></span> MIT licensed</li>
-        </ul>
+        <p class="meta">Node.js 22+ · Runs locally · MIT license</p>
       </div>
-
-      <div class="hero-visual">
-        <img
-          class="hero-img"
-          src={`${base}merge-god.png`}
-          alt="merge-god — the multi-repo PR processing dashboard"
-          width="1254"
-          height="1254"
-          loading="eager"
-        />
-      </div>
+      <img
+        class="hero-img"
+        src={`${base}merge-god.png`}
+        alt="A hooded figure holding the golden merge-god trident"
+        width="900"
+        height="900"
+        fetchpriority="high"
+      />
     </div>
   </section>
 
-  <!-- WHY -->
   <section id="features" class="section">
     <div class="container">
-      <div class="section-head">
-        <span class="eyebrow">Why it exists</span>
-        <h2>Most stuck PR work is not genius. It is coordination.</h2>
-        <p class="lead">merge-god automates the repeatable part: picking the next eligible PR, preparing the checkout, collecting context, asking pi to handle blockers, and recording the outcome.</p>
-      </div>
-      <div class="feature-grid">
-        {features.map((f) => (
-          <article class="card feature">
-            <span class="feature-icon" aria-hidden="true">
-              {f.icon === "loop" && (<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>)}
-              {f.icon === "context" && (<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>)}
-              {f.icon === "label" && (<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41 13.42 20.6a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82Z"/><circle cx="7" cy="7" r="1.2" fill="currentColor"/></svg>)}
-              {f.icon === "grid" && (<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>)}
-              {f.icon === "issue" && (<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>)}
-              {f.icon === "bell" && (<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>)}
-            </span>
-            <h3>{f.title}</h3>
-            <p>{f.body}</p>
+      <span class="eyebrow">GitHub labels</span>
+      <h2>Choose what the agent works on</h2>
+      <p class="lead">Unlabeled pull requests stay out of the queue.</p>
+      <div class="labels">
+        {labels.map((label) => (
+          <article class="card">
+            <code>{label.name}</code>
+            <h3>{label.title}</h3>
+            <p>{label.body}</p>
           </article>
         ))}
       </div>
     </div>
   </section>
 
-  <!-- HOW IT WORKS -->
-  <section class="section how">
-    <div class="container">
-      <div class="section-head">
-        <span class="eyebrow">How it works</span>
-        <h2>The loop is intentionally simple.</h2>
-        <p class="lead">You choose what is eligible with labels. merge-god does one PR at a time, keeps state locally, and does not touch unlabeled work.</p>
+  <section class="section workflow">
+    <div class="container split">
+      <div>
+        <span class="eyebrow">Inside a run</span>
+        <h2>See what changed and why</h2>
+        <p class="lead">Track the queue across repositories, inspect an agent’s work and respond to approval requests from the dashboard.</p>
+        <a class="more" href={`${base}docs/how-it-works/`}>How merge-god works →</a>
       </div>
-      <ol class="steps">
-        {steps.map((s) => (
-          <li class="card step">
-            <span class="step-n gradient-text">{s.n}</span>
-            <h3>{s.title}</h3>
-            <p>{s.body}</p>
-          </li>
-        ))}
+      <ol>
+        <li>
+          <h3>Read the PR</h3>
+          <p>merge-god gathers the diff, commit history, review threads and CI results for pi.</p>
+        </li>
+        <li>
+          <h3>Work through blockers</h3>
+          <p>Follow the agent’s changes and tool calls. If a step needs your approval, you can approve or reject it.</p>
+        </li>
+        <li>
+          <h3>Check the result</h3>
+          <p>See which PRs merged, what still needs attention and where checks keep failing.</p>
+        </li>
       </ol>
     </div>
   </section>
 
-  <!-- QUICKSTART -->
-  <section id="quickstart" class="section quickstart">
-    <div class="container">
-      <div class="section-head">
+  <section id="quickstart" class="section">
+    <div class="container split">
+      <div>
         <span class="eyebrow">Quickstart</span>
-        <h2>Try it against a repo you control.</h2>
-        <p class="lead">Generate a working <code>config.yaml</code> from the packaged template, then label PRs with <code>for-landing</code> or <code>for-review</code>. Unlabeled PRs are ignored.</p>
-      </div>
-      <div class="qs-shell">
-        <div class="terminal-bar">
-          <span class="tb-dot red"></span>
-          <span class="tb-dot amber"></span>
-          <span class="tb-dot green"></span>
-          <span class="tb-title">bash</span>
+        <h2>Start with one repository</h2>
+        <p class="lead">Install Node.js 22+, the GitHub CLI and pi. Replace <code>/path/to/repo</code> with your checkout, then run these commands.</p>
+        <div class="actions">
+          <a class="btn btn-primary" href={`${base}docs/quickstart/`}>Full setup guide</a>
+          <a href={`${base}docs/configuration/`}>Configuration →</a>
         </div>
-        <pre class="terminal-body"><code>{quickstart}</code></pre>
       </div>
-      <div class="qs-foot">
-        <a class="btn btn-ghost" href={`${base}docs/`}>Read the docs</a>
-        <a class="btn btn-ghost" href={`${base}docs/configuration/`}>Configuration reference</a>
-        <a class="btn btn-ghost" href={`${base}docs/scenarios/`}>Scenario configs</a>
-      </div>
-    </div>
-  </section>
-
-  <!-- CTA -->
-  <section class="section">
-    <div class="container">
-      <div class="cta card">
-        <div>
-          <h2>Use it when the merge queue is human-bound.</h2>
-          <p class="lead">If the work is approved but stuck behind conflicts, review nits, or flaky red checks, merge-god gives pi enough context to finish the job and leave an audit trail.</p>
-        </div>
-        <div class="cta-actions">
-          <a class="btn btn-primary" href={`${base}docs/quickstart/`}>Get started</a>
-          <a class="btn btn-ghost" href={repoUrl} target="_blank" rel="noopener">Star on GitHub</a>
-        </div>
+      <div class="terminal">
+        <div>Terminal</div>
+        <pre><code>{quickstart}</code></pre>
       </div>
     </div>
   </section>
 </BaseLayout>
 
 <style>
-  /* HERO */
-  .hero {
-    padding-block: var(--space-10) var(--space-8);
-  }
-  .hero-grid {
+  .split {
     display: grid;
-    grid-template-columns: 1.05fr 0.95fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--space-10);
     align-items: center;
   }
-  .pill {
-    margin-bottom: var(--space-5);
-  }
-  .dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--color-green);
-    box-shadow: 0 0 10px var(--color-green);
-  }
-  .hero h1 {
-    margin-bottom: var(--space-4);
-  }
-  .hero-cta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-3);
-    margin-top: var(--space-6);
-  }
-  .hero-meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-5);
-    margin-top: var(--space-6);
-    color: var(--color-text-subtle);
-    font-size: 0.9rem;
-  }
-  .hero-meta li {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-  }
-  .check {
-    width: 16px;
-    height: 16px;
-    border-radius: 50%;
-    background: var(--gradient-brand);
-    position: relative;
-  }
-  .check::after {
-    content: "";
-    position: absolute;
-    left: 5px;
-    top: 2px;
-    width: 4px;
-    height: 8px;
-    border: solid #fff;
-    border-width: 0 2px 2px 0;
-    transform: rotate(45deg);
-  }
-
-  /* Terminal */
-  .terminal-bar {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    padding: 0.7rem 1rem;
-    background: var(--color-bg-elevated);
-    border: 1px solid var(--color-border-subtle);
-    border-bottom: none;
-    border-radius: var(--radius) var(--radius) 0 0;
-  }
-  .tb-dot {
-    width: 11px;
-    height: 11px;
-    border-radius: 50%;
-  }
-  .tb-dot.red { background: #ff5f57; }
-  .tb-dot.amber { background: #febc2e; }
-  .tb-dot.green { background: #28c840; }
-  .tb-title {
-    margin-left: var(--space-3);
-    font-family: var(--font-mono);
-    font-size: 0.78rem;
-    color: var(--color-text-subtle);
-  }
-  .terminal-body {
-    margin: 0;
-    border-radius: 0 0 var(--radius) var(--radius);
-    border-top: none;
-    font-size: 0.82rem;
-    background: linear-gradient(180deg, #0d0e18 0%, #0a0b13 100%);
-  }
-  .hero-visual {
-    isolation: isolate;
-    transform: translateY(-10px) rotate(-1.5deg);
-    filter: drop-shadow(0 34px 38px rgba(0, 0, 0, 0.55));
-    border-radius: var(--radius-lg);
-    position: relative;
-    overflow: visible;
-  }
-  .hero-visual::after {
-    content: "";
-    position: absolute;
-    inset: -18%;
-    border-radius: calc(var(--radius-lg) * 1.4);
-    background:
-      radial-gradient(circle at 24% 16%, rgba(255, 255, 255, 0.55), transparent 13%),
-      radial-gradient(circle at 72% 22%, rgba(111, 255, 233, 0.28), transparent 24%),
-      radial-gradient(circle at 44% 82%, rgba(22, 10, 6, 0.82), transparent 46%),
-      radial-gradient(circle at 50% 50%, transparent 44%, rgba(0, 0, 0, 0.78) 78%);
-    mix-blend-mode: screen;
-    opacity: 0.72;
-    pointer-events: none;
-    z-index: 2;
-    animation: heroLight 9s ease-in-out infinite;
-  }
-  .hero-visual::before {
-    content: "";
-    position: absolute;
-    inset: -8%;
-    border-radius: calc(var(--radius-lg) * 1.25);
-    background:
-      linear-gradient(145deg, rgba(255, 255, 255, 0.5), transparent 20%),
-      radial-gradient(circle at 70% 20%, rgba(211, 169, 96, 0.42), transparent 28%),
-      radial-gradient(circle at 35% 84%, rgba(108, 124, 255, 0.36), transparent 36%),
-      linear-gradient(180deg, rgba(1, 4, 12, 0) 35%, rgba(1, 4, 12, 0.86) 100%);
-    filter: blur(18px);
-    opacity: 0.9;
-    pointer-events: none;
-    z-index: -1;
+  .hero {
+    padding-block: var(--space-10);
   }
   .hero-img {
-    display: block;
     width: 100%;
+    max-width: 32rem;
     height: auto;
+    justify-self: center;
     border-radius: var(--radius-lg);
-    box-shadow:
-      inset 0 0 0 1px rgba(255, 255, 255, 0.16),
-      0 0 0 1px rgba(111, 255, 233, 0.18),
-      0 28px 80px rgba(0, 0, 0, 0.6);
-    position: relative;
-    z-index: 1;
+    box-shadow: var(--shadow-lg);
   }
-
-  @keyframes heroLight {
-    0%, 100% { opacity: 0.58; filter: saturate(1); }
-    50% { opacity: 0.82; filter: saturate(1.18); }
+  h1, h2 {
+    margin-block: var(--space-3) var(--space-4);
+    text-wrap: balance;
   }
-
-  /* Section heads */
-  .section-head {
-    max-width: 64ch;
-    margin-bottom: var(--space-8);
-  }
-  .section-head .eyebrow {
-    margin-bottom: var(--space-3);
-  }
-  .section-head h2 {
-    margin-bottom: var(--space-3);
-  }
-
-  /* Feature grid */
-  .feature-grid {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: var(--space-5);
-  }
-  .feature h3 {
-    margin-bottom: var(--space-2);
-  }
-  .feature-icon {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 44px;
-    height: 44px;
-    border-radius: var(--radius);
-    color: var(--color-primary-bright);
-    background: var(--gradient-brand-soft);
-    border: 1px solid var(--color-border-subtle);
-    margin-bottom: var(--space-4);
-  }
-
-  /* Steps */
-  .steps {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: var(--space-5);
-    counter-reset: step;
-  }
-  .step-n {
-    display: block;
-    font-family: var(--font-mono);
-    font-weight: 700;
-    font-size: 1.5rem;
-    margin-bottom: var(--space-3);
-  }
-  .step h3 {
-    margin-bottom: var(--space-2);
-  }
-
-  /* Quickstart */
-  .qs-shell {
-    max-width: 760px;
-    box-shadow: var(--shadow);
-  }
-  .qs-foot {
+  .actions {
     display: flex;
     flex-wrap: wrap;
-    gap: var(--space-3);
+    align-items: center;
+    gap: var(--space-4);
+    margin-top: var(--space-6);
+  }
+  .meta {
+    margin-top: var(--space-5);
+    font-size: 0.875rem;
+    color: var(--color-text-subtle);
+  }
+  .labels {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: var(--space-4);
+    margin-top: var(--space-6);
+  }
+  .labels code {
+    display: inline-flex;
+    padding: var(--space-1) var(--space-3);
+    border-radius: var(--radius-pill);
+    border-color: currentColor;
+  }
+  .labels article:first-child code {
+    color: var(--color-green);
+  }
+  .labels article:last-child code {
+    color: var(--color-cyan);
+  }
+  .labels h3 {
     margin-top: var(--space-5);
   }
-
-  /* CTA */
-  .cta {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: var(--space-6);
-    background:
-      radial-gradient(ellipse 60% 120% at 100% 0%, rgba(211, 169, 96, 0.18), transparent),
-      linear-gradient(180deg, var(--color-surface) 0%, var(--color-bg-elevated) 100%);
+  h3 {
+    margin-bottom: var(--space-2);
   }
-  .cta h2 {
-    margin-bottom: var(--space-3);
+  .workflow {
+    background: var(--color-bg-elevated);
+    border-block: 1px solid var(--color-border-subtle);
   }
-  .cta-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-3);
+  .more {
+    display: inline-block;
+    margin-top: var(--space-5);
   }
-
+  li {
+    position: relative;
+    padding-left: var(--space-6);
+    border-left: 1px solid var(--color-primary-dim);
+  }
+  li:not(:last-child) {
+    padding-bottom: var(--space-6);
+  }
+  li::before {
+    content: "";
+    position: absolute;
+    top: 0.5rem;
+    left: -0.3rem;
+    width: 0.5rem;
+    height: 0.5rem;
+    transform: rotate(45deg);
+    background: var(--color-primary);
+  }
+  .terminal {
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+  }
+  .terminal div {
+    background: var(--color-surface);
+    color: var(--color-text-muted);
+    padding: var(--space-3) var(--space-5);
+    font: 500 0.875rem var(--font-mono);
+  }
+  pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    border: none;
+    border-radius: 0;
+  }
   @media (max-width: 960px) {
-    .hero-grid { grid-template-columns: 1fr; }
-    .feature-grid { grid-template-columns: repeat(2, 1fr); }
-    .steps { grid-template-columns: 1fr; }
-  }
-  @media (max-width: 640px) {
-    .feature-grid { grid-template-columns: 1fr; }
-    .cta { flex-direction: column; align-items: flex-start; }
+    .split, .labels {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .split {
+      gap: var(--space-6);
+    }
+    .hero, .section {
+      padding-block: var(--space-8);
+    }
   }
 </style>

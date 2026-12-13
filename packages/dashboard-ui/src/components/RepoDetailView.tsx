@@ -34,9 +34,9 @@ export function RepoDetailView({
 
   if (!activeRepo) {
     return (
-      <OrnateFrame title="Vaults">
-        <p className="py-8 text-center font-display text-xs tracking-widest text-[var(--color-text-subtle)] uppercase">
-          No vaults configured.
+      <OrnateFrame title="Repositories">
+        <p className="py-8 text-center text-sm text-[var(--color-text-subtle)]">
+          No repositories configured.
         </p>
       </OrnateFrame>
     );
@@ -72,9 +72,8 @@ export function RepoDetailView({
 
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-      {/* Sidebar Vault Selector */}
-      <OrnateFrame title={`Vaults (${repos.length})`} className="lg:col-span-3">
-        <ul className="space-y-1.5">
+      <OrnateFrame title={`Repositories (${repos.length})`} className="lg:col-span-3">
+        <ul className="space-y-2">
           {repos.map((repo) => {
             const selected = repo.name === activeRepo.name;
             const queued = repo.pr_queue.for_review.length + repo.pr_queue.for_landing.length;
@@ -83,6 +82,7 @@ export function RepoDetailView({
               <li key={repo.name}>
                 <button
                   type="button"
+                  aria-pressed={selected}
                   onClick={() => onSelectRepo(repo.name)}
                   className={`flex w-full items-center justify-between gap-2 border px-3 py-2 text-left text-xs transition ${
                     selected
@@ -90,10 +90,10 @@ export function RepoDetailView({
                       : "border-[var(--color-border-subtle)] bg-[var(--color-bg)]/60 text-[var(--color-text-muted)] hover:border-[var(--color-border)] hover:text-[var(--color-text)]"
                   }`}
                 >
-                  <div className="min-w-0">
+                  <div className="min-w-0 max-w-full">
                     <div className="truncate font-mono font-medium">{repo.name}</div>
                     <div className="text-xs text-[var(--color-text-subtle)]">
-                      {totalPrs} PRs{queued > 0 ? ` · ${queued} queued` : ""}
+                      {totalPrs} {totalPrs === 1 ? "PR" : "PRs"}{queued > 0 ? ` · ${queued} queued` : ""}
                     </div>
                   </div>
                   <StatusBadge statusKey={repo.status_key} />
@@ -104,8 +104,7 @@ export function RepoDetailView({
         </ul>
       </OrnateFrame>
 
-      {/* Main Vault Sanctum */}
-      <div className="space-y-5 lg:col-span-9">
+      <div className="min-w-0 space-y-5 lg:col-span-9">
         <OrnateFrame
           title={activeRepo.name}
           subtitle={activeRepo.path}
@@ -117,18 +116,18 @@ export function RepoDetailView({
                 type="button"
                 disabled={busyAction !== null}
                 onClick={() => void runAction("refresh", () => onRefreshRepo(activeRepo.name))}
-                className="sanctum-btn px-3 py-1.5 text-xs"
+                className="sanctum-btn px-3 py-2 text-xs"
               >
-                ↻ Refresh
+                Refresh
               </button>
               {onRestartRepo && (
                 <button
                   type="button"
                   disabled={busyAction !== null}
                   onClick={() => void runAction("restart", () => onRestartRepo(activeRepo.name))}
-                  className="sanctum-btn sanctum-btn-gold px-3 py-1.5 text-xs"
+                  className="sanctum-btn sanctum-btn-gold px-3 py-2 text-xs"
                 >
-                  {busyAction === "restart" ? "Re-firing..." : "⟳ Re-fire"}
+                  {busyAction === "restart" ? "Restarting…" : "Restart"}
                 </button>
               )}
               {activeRepo.status_key === "stopped" || activeRepo.status_key === "crashed" ? (
@@ -136,18 +135,18 @@ export function RepoDetailView({
                   type="button"
                   disabled={busyAction !== null}
                   onClick={() => void runAction("start", () => onStartRepo(activeRepo.name))}
-                  className="sanctum-btn sanctum-btn-gold px-3 py-1.5 text-xs"
+                  className="sanctum-btn sanctum-btn-gold px-3 py-2 text-xs"
                 >
-                  ▶ Awaken
+                  Start
                 </button>
               ) : (
                 <button
                   type="button"
                   disabled={busyAction !== null}
                   onClick={() => void runAction("stop", () => onStopRepo(activeRepo.name))}
-                  className="sanctum-btn border-[var(--color-red)]/45 px-3 py-1.5 text-xs text-[var(--color-red)]"
+                  className="sanctum-btn border-[var(--color-red)]/45 px-3 py-2 text-xs text-[var(--color-red)]"
                 >
-                  ■ Halt
+                  Stop
                 </button>
               )}
             </div>
@@ -159,14 +158,14 @@ export function RepoDetailView({
               value={`${activeRepo.stats.prs_processed} (${activeRepo.stats.successes}✓ / ${activeRepo.stats.failures}✗)`}
             />
             <StatItem label="Cycle" value={String(activeRepo.stats.iteration)} />
-            <StatItem label="Last Omen" value={formatAge(activeRepo.last_update, nowMs)} />
-            <StatItem label="Current Rite" value={activeRepo.current_action ?? "Still"} />
+            <StatItem label="Last update" value={formatAge(activeRepo.last_update, nowMs)} />
+            <StatItem label="Current task" value={activeRepo.current_action ?? "Idle"} />
           </div>
         </OrnateFrame>
 
         {activeRepo.processing_pr && (
           <OrnateFrame
-            title={`Active Ritual — PR #${activeRepo.processing_pr.number}`}
+            title={`Processing PR #${activeRepo.processing_pr.number}`}
             subtitle={`${activeRepo.processing_pr.head_branch} → ${activeRepo.processing_pr.base_branch}`}
             right={
             <div className="flex items-center gap-2">
@@ -182,11 +181,11 @@ export function RepoDetailView({
         )}
 
         <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-          <OrnateFrame title="Branch & CI Wards">
+          <OrnateFrame title="Branches and CI">
             {activeRepo.state_loading ? (
-              <p className="font-mono text-xs text-[var(--color-primary-bright)]">Reading branch wards...</p>
+              <p className="font-mono text-xs text-[var(--color-primary-bright)]">Loading branch status…</p>
             ) : activeRepo.state_load_error ? (
-              <p className="font-mono text-xs text-[var(--color-red)]">☠ {activeRepo.state_load_error}</p>
+              <p className="font-mono text-xs text-[var(--color-red)]">{activeRepo.state_load_error}</p>
             ) : activeRepo.repo_state_summary ? (
               <div className="space-y-2 text-xs">
                 <div className="flex justify-between">
@@ -196,7 +195,7 @@ export function RepoDetailView({
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-[var(--color-text-muted)]">Sync Debt</span>
+                  <span className="text-[var(--color-text-muted)]">Branches out of sync</span>
                   <span
                     className={`font-mono ${
                       activeRepo.repo_state_summary.branches_needing_sync > 0
@@ -234,15 +233,15 @@ export function RepoDetailView({
                 )}
               </div>
             ) : (
-              <p className="text-xs text-[var(--color-text-subtle)]">State not yet sealed.</p>
+              <p className="text-xs text-[var(--color-text-subtle)]">Waiting for branch data.</p>
             )}
           </OrnateFrame>
 
-          <OrnateFrame title="Durable Workflow Chronicle">
+          <OrnateFrame title="Workflow">
             {activeRepo.workflow_state_error ? (
               <p className="font-mono text-xs text-[var(--color-red)]">{activeRepo.workflow_state_error}</p>
             ) : activeRepo.workflow_snapshot ? (
-              <div className="space-y-1.5 text-xs">
+              <div className="space-y-2 text-xs">
                 <div className="flex justify-between">
                   <span className="text-[var(--color-text-muted)]">Run</span>
                   <span className="font-mono text-[var(--color-text)]">
@@ -250,13 +249,13 @@ export function RepoDetailView({
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-[var(--color-text-muted)]">Status / Phase</span>
+                  <span className="text-[var(--color-text-muted)]">Current phase</span>
                   <span className="text-[var(--color-primary-bright)]">
                     {activeRepo.workflow_snapshot.status_label} · {activeRepo.workflow_snapshot.phase_label}
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-[var(--color-text-muted)]">Work / Blockers</span>
+                  <span className="text-[var(--color-text-muted)]">Progress</span>
                   <span className="font-mono text-[var(--color-text)]">
                     {activeRepo.workflow_snapshot.work_item_count} items · {activeRepo.workflow_snapshot.blocker_count} blockers
                   </span>
@@ -277,8 +276,8 @@ export function RepoDetailView({
         </div>
 
         <OrnateFrame
-          title={`PR State Management (${totalOutstanding} outstanding)`}
-          subtitle="Lifecycle distribution across active processing, review/landing queues, blocked/CI states, and untagged PRs"
+          title={`Open pull requests (${totalOutstanding})`}
+          subtitle="Only PRs labeled for-review or for-landing enter the queue."
         >
           <div className="space-y-3">
             {totalOutstanding > 0 && (
@@ -313,18 +312,18 @@ export function RepoDetailView({
                 )}
               </div>
             )}
-            <div className="grid grid-cols-2 gap-2.5 text-xs sm:grid-cols-3 lg:grid-cols-6">
-              <StatItem label="Outstanding" value={String(totalOutstanding)} />
-              <StatItem label="Active Now" value={String(activeCount)} />
+            <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3 lg:grid-cols-6">
+              <StatItem label="Open" value={String(totalOutstanding)} />
+              <StatItem label="In progress" value={String(activeCount)} />
               <StatItem label="for-review" value={String(activeRepo.pr_queue.for_review.length)} />
               <StatItem label="for-landing" value={String(activeRepo.pr_queue.for_landing.length)} />
-              <StatItem label="CI Failing" value={String(ciFailingPrs)} />
-              <StatItem label="Blocked / Ready" value={`${blockedPrs} / ${readyPrs}`} />
+              <StatItem label="Failing CI" value={String(ciFailingPrs)} />
+              <StatItem label="Blocked / ready" value={`${blockedPrs} / ${readyPrs}`} />
             </div>
           </div>
         </OrnateFrame>
 
-        <OrnateFrame title="Tribute Queues">
+        <OrnateFrame title="PRs by label">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
             <QueueColumn title="for-review" accent="text-[var(--color-primary-bright)]" items={forReview} />
             <QueueColumn title="for-landing" accent="text-[var(--color-cyan)]" items={forLanding} />
@@ -333,20 +332,21 @@ export function RepoDetailView({
         </OrnateFrame>
 
         <OrnateFrame
-          title={`Grimoire Logs (${filteredLogs.length})`}
+          title={`Repository logs (${filteredLogs.length})`}
           right={
             <input
-              type="text"
+              type="search"
+              aria-label="Filter logs"
               value={logFilter}
               onChange={(e) => setLogFilter(e.target.value)}
-              placeholder="Filter inscriptions..."
-              className="border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-1 font-mono text-xs text-[var(--color-text)] placeholder:text-[var(--color-text-subtle)] focus:border-[var(--color-primary)] focus:outline-none"
+              placeholder="Filter logs…"
+              className="border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-1 font-mono text-xs text-[var(--color-text)] placeholder:text-[var(--color-text-subtle)] focus:border-[var(--color-primary)]"
             />
           }
         >
           <div className="max-h-72 overflow-y-auto border border-[var(--color-border-subtle)] bg-[var(--color-bg)] p-3 font-mono text-xs leading-relaxed text-[var(--color-text-muted)]">
             {filteredLogs.length === 0 ? (
-              <span className="text-[var(--color-text-subtle)]">No inscriptions recorded yet.</span>
+              <span className="text-[var(--color-text-subtle)]">{logFilter.trim() ? "No matching log entries." : "No logs yet."}</span>
             ) : (
               filteredLogs.map((line, i) => (
                 <div key={`${i}-${line.slice(0, 16)}`} className="whitespace-pre-wrap break-words py-0.5">
@@ -363,11 +363,11 @@ export function RepoDetailView({
 
 function StatItem({ label, value }: { label: string; value: string }) {
   return (
-    <div className="border border-[var(--color-border-subtle)] bg-[var(--color-bg)]/60 p-2.5">
-      <div className="font-display text-xs tracking-wider text-[var(--color-text-subtle)] uppercase">
+    <div className="rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg)]/60 p-3">
+      <div className="text-sm text-[var(--color-text-subtle)]">
         {label}
       </div>
-      <div className="mt-1 truncate font-mono font-semibold text-[var(--color-text)]">{value}</div>
+      <div className="mt-1 font-mono font-semibold text-[var(--color-text)]">{value}</div>
     </div>
   );
 }
@@ -382,24 +382,24 @@ function QueueColumn({
   items: PrQueueDisplayInfo[];
 }) {
   return (
-    <div className="border border-[var(--color-border-subtle)] bg-[var(--color-bg)]/60 p-3">
-      <div className={`mb-2 flex items-center justify-between font-display text-xs font-bold tracking-wider uppercase ${accent}`}>
+    <div className="rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg)]/60 p-3">
+      <div className={`mb-2 flex items-center justify-between text-xs font-bold ${accent}`}>
         <span>{title}</span>
         <span className="font-mono">{items.length}</span>
       </div>
       {items.length === 0 ? (
         <p className="text-xs text-[var(--color-text-subtle)]">Empty</p>
       ) : (
-        <ul className="max-h-56 space-y-1.5 overflow-y-auto text-xs">
+        <ul className="max-h-56 space-y-2 overflow-y-auto text-xs">
           {items.map((pr) => (
             <li key={pr.number} className="border border-[var(--color-border-subtle)] bg-[var(--color-surface)] p-2">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono font-semibold text-[var(--color-primary-bright)]">#{pr.number}</span>
                   {pr.state_label && <LabelPill label={pr.state_label} compact />}
                 </div>
                 {pr.ci_failing ? (
-                  <LabelPill label="needs-ci" text="CI fail" compact />
+                  <LabelPill label="needs-ci" text="CI failed" compact />
                 ) : pr.ci_status ? (
                   <span className="font-mono text-xs text-[var(--color-text-subtle)]">{pr.ci_status}</span>
                 ) : null}

@@ -1,3 +1,7 @@
+import {
+  Bell, Bot, ChartNoAxesColumn, CircleCheck, FolderGit2, GitPullRequest,
+  LayoutDashboard, ListOrdered, Pause, Play, RefreshCw, type LucideIcon,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import { useDashboardStream } from "./hooks/useDashboardStream";
 import { buildPath, useDashboardRoute, type PageId } from "./hooks/useRoute";
@@ -54,112 +58,99 @@ export function App() {
 
   return (
     <div className="min-h-screen bg-[var(--color-bg)] text-[var(--color-text)]">
-      <header className="sticky top-0 z-20 border-b border-[var(--color-border)] bg-[var(--color-bg)]/92 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-5 py-3">
-          {/* Brand Altar */}
-          <a
-            href="/"
-            onClick={(e) => {
-              e.preventDefault();
-              navigate("sanctum");
-            }}
-            className="flex items-center gap-3.5"
-          >
-            <MergeTridentMark size={40} />
-            <div>
-              <h1 className="font-display text-lg font-extrabold tracking-[0.14em] uppercase">
-                <span className="mg-chiseled-gold">MERGE-GOD</span>
-              </h1>
-              <p className="font-mono text-xs text-[var(--color-text-subtle)]">
-                UPTIME {formatUptime(uptimeMs)} ◆{" "}
-                {snapshot ? `${snapshot.fleet.total_repos} VAULTS` : "SUMMONING STREAM..."}
-              </p>
+      <header className="z-20 border-b border-[var(--color-border)] bg-[var(--color-bg)]/95 backdrop-blur-md md:sticky md:top-0">
+        <div className="mx-auto max-w-7xl px-4 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 py-3">
+            <div className="flex items-center gap-3">
+              <a href="/" className="flex items-center gap-2" onClick={(e) => {
+                e.preventDefault();
+                navigate("sanctum");
+              }}>
+                <MergeTridentMark size={40} />
+                <h1 className="font-display text-lg font-bold tracking-wider text-[var(--color-primary-bright)]">Merge-God</h1>
+              </a>
+              <StreamPill status={status} />
+              {snapshot && <span className="hidden font-mono text-xs text-[var(--color-text-subtle)] lg:inline">Up {formatUptime(uptimeMs)}</span>}
             </div>
-          </a>
-
-          {/* Page-based Journey Navigation */}
-          <nav
-            aria-label="Sanctum Pages"
-            className="flex flex-wrap items-center border border-[var(--color-border)] bg-[var(--color-bg-elevated)] p-0.5"
-          >
-            <NavLink page="sanctum" active={route.page === "sanctum"} onNavigate={navigate} glyph="☉" label="Sanctum" />
-            <NavLink page="sectors" active={route.page === "sectors"} onNavigate={navigate} glyph="◈" label="Sectors" />
-            <NavLink page="ledger" active={route.page === "ledger"} onNavigate={navigate} glyph="≡" label="Ledger" />
-            <NavLink page="vaults" active={route.page === "vaults"} onNavigate={navigate} glyph="⚔" label="Vaults" />
-            <NavLink page="acolytes" active={route.page === "acolytes"} onNavigate={navigate} glyph="✦" label="Acolytes" />
-            <NavLink
-              page="alerts"
-              active={route.page === "alerts"}
-              onNavigate={navigate}
-              glyph="⚡"
-              label={problemAlertCount > 0 ? `Alerts (${problemAlertCount})` : "Alerts"}
-              alert={problemAlertCount > 0}
-            />
-            <NavLink page="analysis" active={route.page === "analysis"} onNavigate={navigate} glyph="❖" label="Analysis" />
-            <NavLink
-              page="decrees"
-              active={route.page === "decrees"}
-              onNavigate={navigate}
-              glyph="⚑"
-              label={pendingCount > 0 ? `Decrees (${pendingCount})` : "Decrees"}
-              alert={pendingCount > 0}
-            />
-          </nav>
-
-          {/* Controls */}
-          <div className="flex items-center gap-2">
-            {snapshot?.worker_pool && (
-              <div
-                className="flex items-center gap-1 border border-[var(--color-border)] bg-[var(--color-bg)] px-2 py-1 font-mono text-xs"
-                title={`Active workers: ${snapshot.worker_pool.active_workers} / Target: ${snapshot.worker_pool.target_workers}`}
+            <div className="flex w-full items-center justify-between gap-2 sm:w-auto">
+              {snapshot?.worker_pool && (
+                <div
+                  className="flex items-center rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)] px-1 font-mono text-xs sm:gap-1 sm:px-2"
+                  title={`Active workers: ${snapshot.worker_pool.active_workers} / Target: ${snapshot.worker_pool.target_workers}`}
+                >
+                  <span className="text-[var(--color-text-muted)]">Workers</span>
+                  <button
+                    type="button"
+                    disabled={snapshot.worker_pool.target_workers <= 0}
+                    onClick={() => void setWorkers(Math.max(0, snapshot.worker_pool!.target_workers - 1))}
+                    className="size-8 text-[var(--color-text-muted)] hover:text-[var(--color-primary-bright)] disabled:opacity-35"
+                    aria-label="Decrease workers"
+                  >
+                    −
+                  </button>
+                  <span className="min-w-4 text-center font-semibold text-[var(--color-primary-bright)]">
+                    {snapshot.worker_pool.target_workers}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={snapshot.worker_pool.target_workers >= snapshot.worker_pool.max_workers}
+                    onClick={() => void setWorkers(snapshot.worker_pool!.target_workers + 1)}
+                    className="size-8 text-[var(--color-text-muted)] hover:text-[var(--color-primary-bright)] disabled:opacity-35"
+                    aria-label="Increase workers"
+                  >
+                    +
+                  </button>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => setPaused(!paused)}
+                className="sanctum-btn px-2 py-2 text-xs sm:px-3"
+                title={paused ? "Show the latest updates" : "Pause dashboard updates while workers continue running"}
               >
-                <span className="text-[10px] tracking-wider text-[var(--color-text-subtle)] uppercase">Workers</span>
-                <button
-                  type="button"
-                  disabled={snapshot.worker_pool.target_workers <= 0}
-                  onClick={() => void setWorkers(Math.max(0, snapshot.worker_pool!.target_workers - 1))}
-                  className="px-1.5 text-[var(--color-text-muted)] hover:text-[var(--color-primary-bright)] disabled:opacity-35"
-                  aria-label="Decrease workers"
-                >
-                  −
-                </button>
-                <span className="min-w-[1.5rem] text-center font-semibold text-[var(--color-primary-bright)]">
-                  {snapshot.worker_pool.target_workers}
-                </span>
-                <button
-                  type="button"
-                  disabled={snapshot.worker_pool.target_workers >= snapshot.worker_pool.max_workers}
-                  onClick={() => void setWorkers(snapshot.worker_pool!.target_workers + 1)}
-                  className="px-1.5 text-[var(--color-text-muted)] hover:text-[var(--color-primary-bright)] disabled:opacity-35"
-                  aria-label="Increase workers"
-                >
-                  +
-                </button>
-              </div>
-            )}
-            <StreamPill status={status} />
-            <button
-              type="button"
-              onClick={() => setPaused(!paused)}
-              className="sanctum-btn px-3 py-1.5 text-xs"
-            >
-              {paused ? "▶ Resume" : "❚❚ Freeze"}
-            </button>
-            <button
-              type="button"
-              disabled={refreshing}
-              onClick={() => void handleRefreshAll()}
-              className="sanctum-btn sanctum-btn-gold px-3.5 py-1.5 text-xs"
-            >
-              {refreshing ? "Invoking..." : "↻ Refresh"}
-            </button>
+                {paused ? <Play size={14} /> : <Pause size={14} />}
+                <span>{paused ? "Resume" : "Pause"}<span className="sr-only sm:not-sr-only"> updates</span></span>
+              </button>
+              <button
+                type="button"
+                disabled={refreshing}
+                onClick={() => void handleRefreshAll()}
+                className="sanctum-btn sanctum-btn-gold px-3 py-2 text-xs"
+                title="Refresh all repositories"
+              >
+                <RefreshCw size={14} className={refreshing ? "motion-safe:animate-spin" : ""} />
+                <span className="sr-only sm:not-sr-only">{refreshing ? "Refreshing…" : "Refresh all"}</span>
+              </button>
+            </div>
           </div>
+          <nav aria-label="Dashboard" className="grid grid-cols-4 gap-x-1 md:flex md:flex-wrap md:gap-x-4 lg:gap-x-5">
+            {pages.map(({ page, label, icon: Icon }) => {
+              const count = page === "alerts" ? problemAlertCount : page === "decrees" ? pendingCount : 0;
+              return (
+                <a
+                  key={page}
+                  href={buildPath(page)}
+                  aria-current={route.page === page ? "page" : undefined}
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                    e.preventDefault();
+                    navigate(page);
+                  }}
+                  className="flex flex-wrap items-center justify-center gap-1 border-b-2 border-transparent py-2 text-xs sm:gap-2 sm:py-3 sm:text-sm font-medium text-[var(--color-text-muted)] hover:text-[var(--color-text)] focus-visible:-outline-offset-2 aria-[current=page]:border-[var(--color-primary)] aria-[current=page]:text-[var(--color-primary-bright)]"
+                >
+                  <Icon size={16} aria-hidden="true" className="hidden lg:block" />
+                  {page === "sectors" ? <><span className="sm:hidden">Repos</span><span className="hidden sm:inline">{label}</span></> : label}
+                  {count > 0 && <span className="rounded-full text-xs text-[var(--color-red)] sm:bg-[var(--color-red)]/15 sm:px-2">{count}</span>}
+                </a>
+              );
+            })}
+          </nav>
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl space-y-6 px-5 py-6">
+      <main className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-6">
         {lastError && (
-          <OrnateFrame variant="crimson" title="Stream Disturbance">
+          <OrnateFrame variant="crimson" title="Dashboard update failed">
             <p className="font-mono text-xs text-[var(--color-red)]">{lastError}</p>
           </OrnateFrame>
         )}
@@ -169,10 +160,10 @@ export function App() {
             <div className="mx-auto mb-3 flex justify-center">
               <MergeTridentMark size={56} />
             </div>
-            <p className="font-display text-sm font-bold tracking-[0.18em] text-[var(--color-primary-bright)] uppercase">
-              Opening Conduit to the Sanctum...
+            <p className="text-sm font-semibold">
+              Connecting to the dashboard…
             </p>
-            <p className="mt-1 font-mono text-xs text-[var(--color-text-subtle)]">GET /api/events</p>
+            <p className="mt-1 font-mono text-xs text-[var(--color-text-subtle)]">Waiting for repository data</p>
           </OrnateFrame>
         ) : (
           <>
@@ -185,6 +176,7 @@ export function App() {
 
             {route.page === "sanctum" && (
               <SanctumOverviewPage
+                nowMs={nowMs}
                 snapshot={snapshot}
                 onNavigate={navigate}
                 onRestartRepo={restartRepo}
@@ -256,54 +248,29 @@ export function App() {
   );
 }
 
-function NavLink({
-  page,
-  active,
-  onNavigate,
-  glyph,
-  label,
-  alert = false,
-}: {
-  page: PageId;
-  active: boolean;
-  onNavigate: (page: PageId) => void;
-  glyph: string;
-  label: string;
-  alert?: boolean;
-}) {
-  return (
-    <a
-      href={buildPath(page)}
-      onClick={(e) => {
-        e.preventDefault();
-        onNavigate(page);
-      }}
-      className={`inline-flex items-center gap-1.5 px-3 py-1.5 font-display text-xs font-semibold tracking-[0.1em] uppercase transition ${
-        active
-          ? "bg-gradient-to-b from-[#2f2517] to-[#1c160e] text-[var(--color-primary-bright)] shadow-[inset_0_1px_0_rgba(243,206,104,0.3)]"
-          : alert
-            ? "text-[var(--color-red)] hover:text-[var(--color-text)]"
-            : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"
-      }`}
-    >
-      <span aria-hidden="true">{glyph}</span>
-      {label}
-    </a>
-  );
-}
+const pages: { page: PageId; label: string; icon: LucideIcon }[] = [
+  { page: "sanctum", label: "Overview", icon: LayoutDashboard },
+  { page: "sectors", label: "Repositories", icon: FolderGit2 },
+  { page: "ledger", label: "Queue", icon: ListOrdered },
+  { page: "vaults", label: "PR details", icon: GitPullRequest },
+  { page: "acolytes", label: "Agents", icon: Bot },
+  { page: "alerts", label: "Alerts", icon: Bell },
+  { page: "analysis", label: "Analysis", icon: ChartNoAxesColumn },
+  { page: "decrees", label: "Approvals", icon: CircleCheck },
+];
 
 function StreamPill({ status }: { status: "connecting" | "connected" | "reconnecting" | "paused" }) {
-  const styles = {
-    connected: "border-[var(--color-primary)]/50 bg-[var(--color-primary)]/12 text-[var(--color-primary-bright)]",
-    connecting: "border-[var(--color-cyan)]/40 bg-[var(--color-cyan)]/10 text-[var(--color-cyan)]",
-    reconnecting: "border-[var(--color-amber)]/50 bg-[var(--color-amber)]/12 text-[var(--color-amber)]",
-    paused: "border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)]",
+  const [label, color] = {
+    connected: ["Live", "text-[var(--color-green)]"],
+    connecting: ["Connecting…", "text-[var(--color-cyan)]"],
+    reconnecting: ["Reconnecting…", "text-[var(--color-amber)]"],
+    paused: ["Paused", "text-[var(--color-text-muted)]"],
   }[status];
 
   return (
-    <span className={`inline-flex items-center gap-1.5 border px-2.5 py-1 font-display text-xs font-semibold tracking-[0.1em] uppercase ${styles}`}>
-      <span className={`h-1.5 w-1.5 rotate-45 bg-current ${status === "connected" ? "animate-pulse" : ""}`} />
-      {status}
+    <span role="status" className={`inline-flex items-center gap-2 text-xs font-medium ${color}`}>
+      <span className="h-2 w-2 rounded-full bg-current" />
+      {label}
     </span>
   );
 }

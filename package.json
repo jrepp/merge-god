@@ -38,10 +38,12 @@
     "tsconfig.json"
   ],
   "scripts": {
-    "ci": "npm run typecheck && npm run build:ui && npm test && npm run test:coverage:check && npm run test:package && npm run markdownlint",
+    "ci": "npm run typecheck && npm run build:ui && npm --workspace @merge-god/dashboard-ui test && node scripts/check-web.mjs --if-available && npm test && npm run test:coverage:check && npm run test:package && npm run markdownlint",
     "build:ui": "npm --workspace @merge-god/dashboard-ui run build",
     "dev:ui": "npm --workspace @merge-god/dashboard-ui run dev",
-    "audit:web": "overtruss-web audit .",
+    "setup:web": "cargo install --locked --git https://github.com/jrepp/overtruss --rev d7072107f259050ed7a747f8b07a293052341094 --root node_modules/.overtruss overtruss-web",
+    "audit:web": "node scripts/check-web.mjs --audit",
+    "check:web": "node scripts/check-web.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test tests/*.test.ts packages/github-sync/tests/*.test.ts packages/workflow-ir-core/tests/*.test.ts",
     "test:pi-interactions": "node --import tsx --test tests/pi_agent_interactions.test.ts",

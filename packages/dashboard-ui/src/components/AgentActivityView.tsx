@@ -27,9 +27,9 @@ export function AgentActivityView({
 
   if (!activeRepo) {
     return (
-      <OrnateFrame title="Acolytes">
-        <p className="py-8 text-center font-display text-xs tracking-widest text-[var(--color-text-subtle)] uppercase">
-          No enabled vaults.
+      <OrnateFrame title="Agents">
+        <p className="py-8 text-center text-sm text-[var(--color-text-subtle)]">
+          No repositories enabled.
         </p>
       </OrnateFrame>
     );
@@ -71,22 +71,22 @@ export function AgentActivityView({
 
   return (
     <div className="space-y-4">
-      {/* Compact single-row scrollable vault selector */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+      <div className="flex items-center gap-2 overflow-x-auto pb-1">
         {enabledRepos.map((repo) => {
           const active = repo.name === activeRepo.name;
           return (
             <button
               key={repo.name}
               type="button"
+              aria-pressed={active}
               title={repo.name}
               onClick={() => {
                 onSelectRepo(repo.name);
                 setExpandedIndex(null);
               }}
-              className={`sanctum-btn shrink-0 px-2.5 py-1 text-[11px] ${active ? "sanctum-btn-gold" : ""}`}
+              className={`sanctum-btn shrink-0 px-3 py-1 text-xs ${active ? "sanctum-btn-gold" : ""}`}
             >
-              {repo.agent_running && <span className="mr-1 text-[var(--color-primary-bright)]">✦</span>}
+              {repo.agent_running && <span aria-label="Active" className="mr-1">●</span>}
               {shortName(repo.name)}
               {repo.processing_pr
                 ? ` #${repo.processing_pr.number}`
@@ -102,18 +102,18 @@ export function AgentActivityView({
       <OrnateFrame
         title={
           activeRepo.current_agent_invocation
-            ? `Summoned Acolyte — PR #${activeRepo.current_agent_invocation.pr_number ?? "N/A"}`
+            ? `Agent working on PR #${activeRepo.current_agent_invocation.pr_number ?? "N/A"}`
             : activeRepo.processing_pr
               ? `Processing — PR #${activeRepo.processing_pr.number}`
-              : `${activeRepo.name} — Acolyte Telemetry`
+              : `${activeRepo.name} — Agent activity`
         }
         subtitle={
           activeRepo.current_agent_invocation
             ? `Mode: ${activeRepo.current_agent_invocation.mode} · Started ${formatClock(activeRepo.current_agent_invocation.timestamp)} · ${activeRepo.current_action ?? "Running"}`
-            : activeRepo.current_action ?? "Idle — awaiting next PR in queue"
+            : activeRepo.current_action ?? "Waiting for the next PR"
         }
         right={
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             {activeRepo.current_agent_invocation && (
               <span className="font-mono text-xs text-[var(--color-primary-bright)]">
                 Elapsed {formatElapsed(activeRepo.current_agent_invocation.timestamp, nowMs)}
@@ -124,9 +124,9 @@ export function AgentActivityView({
                 type="button"
                 disabled={restarting}
                 onClick={() => void handleRestart()}
-                className="sanctum-btn sanctum-btn-gold px-2.5 py-1 text-xs"
+                className="sanctum-btn sanctum-btn-gold px-3 py-1 text-xs"
               >
-                {restarting ? "Re-firing..." : "⟳ Re-fire"}
+                {restarting ? "Restarting…" : "Restart run"}
               </button>
             )}
           </div>
@@ -134,27 +134,27 @@ export function AgentActivityView({
       >
         <div className="space-y-4">
           {/* Provider & Model Runtime Grid */}
-          <div className="grid grid-cols-2 gap-2.5 text-xs sm:grid-cols-3 lg:grid-cols-6">
+          <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3 lg:grid-cols-6">
             <TelemetryCell label="Provider" value={tel?.provider ?? "—"} accent="text-[var(--color-primary-bright)]" />
             <TelemetryCell
               label="Model"
               value={tel?.model_name ? `${tel.model_name} (${tel.model ?? ""})` : tel?.model ?? "—"}
             />
-            <TelemetryCell label="API Protocol" value={tel?.api ?? "—"} />
+            <TelemetryCell label="API protocol" value={tel?.api ?? "—"} />
             <TelemetryCell
-              label="Context Window"
+              label="Context window"
               value={tel?.context_window ? `${Math.round(tel.context_window / 1024)}k` : "—"}
             />
-            <TelemetryCell label="Thinking / Pi" value={`${tel?.thinking_level ?? "—"} · v${tel?.pi_version ?? "?"}`} />
+            <TelemetryCell label="Reasoning / pi" value={`${tel?.thinking_level ?? "—"} · v${tel?.pi_version ?? "?"}`} />
             <TelemetryCell
-              label="Heartbeat"
+              label="Last activity"
               value={tel?.last_activity_at ? formatAge(tel.last_activity_at, nowMs) : "—"}
               accent={tel?.last_activity_at ? "text-[var(--color-cyan)]" : undefined}
             />
           </div>
 
           {/* High-Level Execution Trace Counters */}
-          <div className="grid grid-cols-2 gap-2.5 text-xs sm:grid-cols-3 lg:grid-cols-6">
+          <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3 lg:grid-cols-6">
             <TelemetryCell label="Turns" value={String(tel?.turns_total ?? 0)} />
             <TelemetryCell
               label="Tokens"
@@ -169,20 +169,20 @@ export function AgentActivityView({
               value={`${(tel?.input_tokens ?? 0).toLocaleString()} / ${(tel?.output_tokens ?? 0).toLocaleString()}`}
             />
             <TelemetryCell
-              label="Tool Calls"
+              label="Tool calls"
               value={`${tel?.tool_calls_total ?? 0}${tel?.tool_calls_failed ? ` (${tel.tool_calls_failed} err)` : ""}`}
               accent={tel?.tool_calls_failed ? "text-[var(--color-amber)]" : undefined}
             />
             <TelemetryCell
-              label="Watchdog Restarts"
+              label="Automatic restarts"
               value={String(tel?.restarts ?? 0)}
               accent={tel?.restarts ? "text-[var(--color-amber)]" : undefined}
             />
             <TelemetryCell
               label={
                 activeRepo.current_agent_invocation && activeRepo.current_agent_invocation.prompt_size > 0
-                  ? "Prompt Scroll"
-                  : "Est. Cost"
+                  ? "Prompt length"
+                  : "Estimated cost"
               }
               value={
                 activeRepo.current_agent_invocation && activeRepo.current_agent_invocation.prompt_size > 0
@@ -197,7 +197,7 @@ export function AgentActivityView({
           {/* Per-Tool Breakdown Pills */}
           {toolBreakdownEntries.length > 0 && (
             <div className="flex flex-wrap items-center gap-2 border-t border-[var(--color-border-subtle)] pt-3">
-              <span className="font-display text-[11px] tracking-wider text-[var(--color-text-subtle)] uppercase">
+              <span className="text-sm text-[var(--color-text-subtle)]">
                 Tools:
               </span>
               {toolBreakdownEntries.map(([toolName, stats]) => (
@@ -218,27 +218,27 @@ export function AgentActivityView({
 
           {/* High-Level Execution Trace Timeline */}
           {tel && tel.recent_tools.length > 0 && (
-            <div className="space-y-1.5 border-t border-[var(--color-border-subtle)] pt-3">
+            <div className="space-y-2 border-t border-[var(--color-border-subtle)] pt-3">
               <div className="flex items-center justify-between">
-                <span className="font-display text-[11px] tracking-wider text-[var(--color-text-subtle)] uppercase">
-                  High-Level Execution Trace ({tel.recent_tools.length} recent events)
+                <span className="text-sm text-[var(--color-text-subtle)]">
+                  Tool activity ({tel.recent_tools.length} recent events)
                 </span>
                 {tel.worktree_path && (
                   <span
-                    className="font-mono text-[11px] text-[var(--color-text-subtle)]"
+                    className="font-mono text-xs text-[var(--color-text-subtle)]"
                     title={tel.worktree_path}
                   >
                     worktree: {shortWorktree(tel.worktree_path)}
                   </span>
                 )}
               </div>
-              <div className="max-h-48 space-y-1 overflow-y-auto border border-[var(--color-border-subtle)] bg-[var(--color-bg)]/70 p-2.5">
+              <div className="max-h-48 space-y-1 overflow-y-auto border border-[var(--color-border-subtle)] bg-[var(--color-bg)]/70 p-3">
                 {[...tel.recent_tools].reverse().map((entry, idx) => (
                   <div key={`${entry.timestamp}-${idx}`} className="flex items-center justify-between gap-3 font-mono text-xs">
                     <div className="flex min-w-0 items-center gap-2">
                       <span className="shrink-0 text-[var(--color-text-subtle)]">{formatClock(entry.timestamp)}</span>
                       <span
-                        className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] ${
+                        className={`shrink-0 rounded border px-2 py-0.5 text-xs ${
                           entry.action === "watchdog_restart" || entry.success === false
                             ? "border-[var(--color-red)]/45 bg-[var(--color-red)]/10 text-[var(--color-red)]"
                             : entry.action === "turn_started" || entry.action === "assistant_turn"
@@ -252,7 +252,7 @@ export function AgentActivityView({
                         {entry.detail ?? entry.action}
                       </span>
                     </div>
-                    <span className="shrink-0 text-[11px] text-[var(--color-text-subtle)]">
+                    <span className="shrink-0 text-xs text-[var(--color-text-subtle)]">
                       {entry.success === true ? "✓" : entry.success === false ? "✗" : "…"}
                     </span>
                   </div>
@@ -265,24 +265,24 @@ export function AgentActivityView({
 
       {/* Summary metrics */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <MetricBox label="Invocations" value={String(total)} />
+        <MetricBox label="Runs" value={String(total)} />
         <MetricBox label="Succeeded" value={String(successes)} accent="text-[var(--color-primary-bright)]" />
         <MetricBox label="Failed" value={String(failures)} accent="text-[var(--color-red)]" />
-        <MetricBox label="Avg Duration" value={avgDuration !== null ? `${avgDuration}s` : "—"} />
+        <MetricBox label="Average duration" value={avgDuration !== null ? `${avgDuration}s` : "—"} />
       </div>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <OrnateFrame title={`Live Observations (${observations.length})`}>
+        <OrnateFrame title={`Observations (${observations.length})`}>
           {observations.length === 0 ? (
-            <p className="py-8 text-center font-display text-xs tracking-widest text-[var(--color-text-subtle)] uppercase">
-              No observations inscribed yet
+            <p className="py-8 text-center text-sm text-[var(--color-text-subtle)]">
+              No observations yet.
             </p>
           ) : (
-            <ul className="max-h-[28rem] space-y-2.5 overflow-y-auto">
+            <ul className="max-h-[28rem] space-y-3 overflow-y-auto">
               {observations.map((obs, idx) => (
                 <li
                   key={`${obs.timestamp}-${idx}`}
-                  className="border border-[var(--color-border-subtle)] bg-[var(--color-bg)]/70 p-3 text-xs"
+                  className="rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg)]/70 p-3 text-xs"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="border border-[var(--color-primary)]/40 bg-[var(--color-primary)]/10 px-2 py-0.5 font-mono text-xs text-[var(--color-primary-bright)]">
@@ -292,14 +292,14 @@ export function AgentActivityView({
                       {formatClock(obs.timestamp)}
                     </span>
                   </div>
-                  <p className="mt-1.5 font-medium text-[var(--color-text)]">{obs.summary}</p>
+                  <p className="mt-2 font-medium text-[var(--color-text)]">{obs.summary}</p>
                   {obs.detail && <p className="mt-1 text-[var(--color-text-muted)]">{obs.detail}</p>}
                   {obs.needs.length > 0 && (
                     <p className="mt-1 text-[var(--color-amber)]">Needs: {obs.needs.join(", ")}</p>
                   )}
-                  <div className="mt-1.5 flex flex-wrap gap-3 font-mono text-xs text-[var(--color-text-subtle)]">
+                  <div className="mt-2 flex flex-wrap gap-3 font-mono text-xs text-[var(--color-text-subtle)]">
                     <span>signals: {obs.signal_refs.length}</span>
-                    <span>grounding: {obs.grounding_refs.length}</span>
+                    <span>sources: {obs.grounding_refs.length}</span>
                     {obs.confidence !== null && <span>confidence: {Math.round(obs.confidence * 100)}%</span>}
                   </div>
                 </li>
@@ -308,10 +308,10 @@ export function AgentActivityView({
           )}
         </OrnateFrame>
 
-        <OrnateFrame title={`Invocation Grimoire (${history.length})`}>
+        <OrnateFrame title={`Run history (${history.length})`}>
           {history.length === 0 ? (
-            <p className="py-8 text-center font-display text-xs tracking-widest text-[var(--color-text-subtle)] uppercase">
-              No invocations recorded yet
+            <p className="py-8 text-center text-sm text-[var(--color-text-subtle)]">
+              No runs recorded yet.
             </p>
           ) : (
             <ul className="max-h-[28rem] space-y-2 overflow-y-auto">
@@ -320,16 +320,17 @@ export function AgentActivityView({
                 return (
                   <li
                     key={`${inv.timestamp}-${idx}`}
-                    className="border border-[var(--color-border-subtle)] bg-[var(--color-bg)]/70 text-xs"
+                    className="rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg)]/70 text-xs"
                   >
                     <button
                       type="button"
+                      aria-expanded={expanded}
                       onClick={() => setExpandedIndex(expanded ? null : idx)}
-                      className="flex w-full items-center justify-between gap-2 p-3 text-left transition hover:bg-[var(--color-surface-2)]/60"
+                      className="flex w-full flex-wrap items-center justify-between gap-2 p-3 text-left transition hover:bg-[var(--color-surface-2)]/60"
                     >
-                      <div className="flex items-center gap-2">
-                        <span className={inv.success === true ? "text-[var(--color-primary-bright)]" : "text-[var(--color-red)]"}>
-                          {inv.success === true ? "✦" : "☠"}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className={inv.success === true ? "text-[var(--color-green)]" : inv.success === false ? "text-[var(--color-red)]" : "text-[var(--color-text-muted)]"}>
+                          {inv.success === true ? "Passed" : inv.success === false ? "Failed" : "Pending"}
                         </span>
                         <span className="font-mono font-semibold text-[var(--color-text)]">
                           PR #{inv.pr_number ?? "N/A"}
@@ -357,7 +358,7 @@ export function AgentActivityView({
                         {inv.stderr && (
                           <div>
                             <div className="mb-1 text-[var(--color-red)]">stderr</div>
-                            <pre className="max-h-40 overflow-auto border border-[var(--color-red)]/35 bg-[#1d0e0e] p-2 text-[var(--color-red)]">
+                            <pre className="max-h-40 overflow-auto border border-[var(--color-red)]/35 bg-[var(--color-danger-surface)] p-2 text-[var(--color-red)]">
                               {inv.stderr}
                             </pre>
                           </div>
@@ -385,8 +386,8 @@ function TelemetryCell({
   accent?: string;
 }) {
   return (
-    <div className="border border-[var(--color-border-subtle)] bg-[var(--color-bg)]/60 p-2.5">
-      <div className="font-display text-[10px] tracking-wider text-[var(--color-text-subtle)] uppercase">
+    <div className="rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg)]/60 p-3">
+      <div className="text-sm text-[var(--color-text-subtle)]">
         {label}
       </div>
       <div className={`mt-1 truncate font-mono text-xs font-semibold ${accent}`} title={value}>
@@ -406,11 +407,11 @@ function MetricBox({
   accent?: string;
 }) {
   return (
-    <div className="sanctum-panel p-3.5">
-      <div className="font-display text-xs tracking-[0.14em] text-[var(--color-text-muted)] uppercase">
+    <div className="sanctum-panel p-4">
+      <div className="text-xs text-[var(--color-text-muted)]">
         {label}
       </div>
-      <div className={`font-display mt-1 text-2xl font-bold ${accent}`}>{value}</div>
+      <div className={`mt-1 text-2xl font-bold ${accent}`}>{value}</div>
     </div>
   );
 }

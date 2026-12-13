@@ -25,29 +25,31 @@ export function ConfirmationBanner({ confirmations, onConfirm }: ConfirmationBan
     <div className="space-y-3">
       {confirmations.map((item) => {
         const busy = busyRepo === item.repo_name;
+        const action = item.action_type.replaceAll("_", " ").replace(/\bpr\b/gi, "PR").replace(/^./, (c) => c.toUpperCase());
+        const target = item.pr_number === null ? "" : `${action.endsWith("PR") ? "" : " · PR"} #${item.pr_number}`;
         return (
           <OrnateFrame
             key={`${item.repo_name}-${item.requested_at}`}
             variant="crimson"
-            title={`Decree Required — ${item.repo_name}`}
-            subtitle={`Action: ${item.action_type}${item.pr_number !== null ? ` · PR #${item.pr_number}` : ""}`}
+            title={`Approval required for ${item.repo_name}`}
+            subtitle={action + target}
             right={
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => void handleDecision(item.repo_name, true)}
-                  className="sanctum-btn sanctum-btn-gold px-4 py-1.5 text-xs"
+                  className="sanctum-btn sanctum-btn-gold px-4 py-2 text-xs"
                 >
-                  ✦ Sanction
+                  Approve
                 </button>
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => void handleDecision(item.repo_name, false)}
-                  className="sanctum-btn border-[var(--color-red)]/50 px-4 py-1.5 text-xs text-[var(--color-red)]"
+                  className="sanctum-btn border-[var(--color-red)]/50 px-4 py-2 text-xs text-[var(--color-red)]"
                 >
-                  ✕ Banish
+                  Reject
                 </button>
               </div>
             }
@@ -57,7 +59,7 @@ export function ConfirmationBanner({ confirmations, onConfirm }: ConfirmationBan
               <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 font-mono text-xs text-[var(--color-text-muted)]">
                 {Object.entries(item.details).map(([k, v]) => (
                   <span key={k}>
-                    <span className="text-[var(--color-primary)]">{k}:</span> {String(v)}
+                    <span className="text-[var(--color-primary)]">{k.replaceAll("_", " ")}</span> {String(v)}
                   </span>
                 ))}
               </div>

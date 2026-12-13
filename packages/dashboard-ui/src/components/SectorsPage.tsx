@@ -36,39 +36,41 @@ export function SectorsPage({ repos, nowMs, onSelectRepo }: SectorsPageProps) {
 
   return (
     <OrnateFrame
-      title={`Repository Sectors (${filtered.length}/${enabledRepos.length})`}
-      subtitle={`${fleetOutstanding} outstanding PRs across ${enabledRepos.length} vaults — ${fleetReview} for-review · ${fleetLanding} for-landing · ${fleetUntagged} untagged`}
+      title={`Repositories (${filtered.length}/${enabledRepos.length})`}
+      subtitle={`${fleetOutstanding} open PRs · ${fleetReview} for-review · ${fleetLanding} for-landing · ${fleetUntagged} untagged`}
       right={
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center border border-[var(--color-border)] bg-[var(--color-bg)] p-0.5">
+          <div className="flex flex-wrap items-center rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)] p-0.5">
             {(["all", "faulted", "active", "queued", "idle"] as const).map((f) => (
               <button
                 key={f}
                 type="button"
+                aria-pressed={filter === f}
                 onClick={() => setFilter(f)}
-                className={`px-2.5 py-1 font-display text-xs font-semibold tracking-wider uppercase transition ${
+                className={`px-3 py-2 text-xs font-semibold transition ${
                   filter === f
                     ? "bg-[var(--color-surface-2)] text-[var(--color-primary-bright)]"
                     : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"
                 }`}
               >
-                {f}
+                {f === "faulted" ? "Needs attention" : f.charAt(0).toUpperCase() + f.slice(1)}
               </button>
             ))}
           </div>
           <input
-            type="text"
+            type="search"
+            aria-label="Search repositories"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search vaults..."
-            className="border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-1 font-mono text-xs text-[var(--color-text)] placeholder:text-[var(--color-text-subtle)] focus:border-[var(--color-primary)] focus:outline-none"
+            placeholder="Search repositories…"
+            className="border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-1 font-mono text-xs text-[var(--color-text)] placeholder:text-[var(--color-text-subtle)] focus:border-[var(--color-primary)]"
           />
         </div>
       }
     >
       {filtered.length === 0 ? (
-        <p className="py-12 text-center font-display text-xs tracking-widest text-[var(--color-text-subtle)] uppercase">
-          No vaults match this filter
+        <p className="py-12 text-center text-sm text-[var(--color-text-subtle)]">
+          {enabledRepos.length ? "No repositories match these filters." : "No repositories enabled."}
         </p>
       ) : (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
@@ -84,14 +86,14 @@ export function SectorsPage({ repos, nowMs, onSelectRepo }: SectorsPageProps) {
                 key={repo.name}
                 type="button"
                 onClick={() => onSelectRepo(repo.name)}
-                className={`sanctum-relic flex flex-col gap-2.5 p-3.5 text-left ${sectorTileClasses(repo)}`}
+                className={`sanctum-relic flex flex-col gap-3 p-4 text-left ${sectorTileClasses(repo)}`}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <span className="break-all font-mono text-xs font-semibold text-[var(--color-text)]">
+                  <span className="break-all text-sm font-semibold text-[var(--color-text)]">
                     {repo.name}
                   </span>
                   <span
-                    className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[11px] font-semibold ${
+                    className={`shrink-0 rounded border px-2 py-0.5 font-mono text-xs font-semibold ${
                       outstanding > 0
                         ? "border-[var(--color-primary)]/45 bg-[var(--color-primary)]/10 text-[var(--color-primary-bright)]"
                         : "border-[var(--color-border-subtle)] text-[var(--color-text-subtle)]"
@@ -106,20 +108,20 @@ export function SectorsPage({ repos, nowMs, onSelectRepo }: SectorsPageProps) {
                     {formatAge(repo.last_update, nowMs)}
                   </span>
                 </div>
-                <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-[var(--color-text-muted)]">
-                  <span className={reviewCount > 0 ? "text-[var(--color-primary-bright)]" : ""}>R:{reviewCount}</span>
-                  <span className={landingCount > 0 ? "text-[var(--color-cyan)]" : ""}>L:{landingCount}</span>
-                  <span>U:{untaggedCount}</span>
-                  {failingCi > 0 && <span className="text-[var(--color-red)]">CI✗:{failingCi}</span>}
+                <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-[var(--color-text-muted)]">
+                  <span className={reviewCount > 0 ? "text-[var(--color-primary-bright)]" : ""}>{reviewCount} review</span>
+                  <span className={landingCount > 0 ? "text-[var(--color-cyan)]" : ""}>{landingCount} landing</span>
+                  <span>{untaggedCount} untagged</span>
+                  {failingCi > 0 && <span className="text-[var(--color-red)]">{failingCi} failing CI</span>}
                 </div>
-                <div className="truncate border-t border-[var(--color-border-subtle)] pt-2 font-mono text-xs text-[var(--color-text-muted)]">
+                <div className="w-full truncate border-t border-[var(--color-border-subtle)] pt-2 font-mono text-xs text-[var(--color-text-muted)]">
                   {repo.processing_pr
                     ? `PR #${repo.processing_pr.number} · ${repo.processing_pr.mode}`
                     : queued > 0
-                      ? `Queued: ${reviewCount} review / ${landingCount} landing`
+                      ? `${queued} queued`
                       : repo.state_load_error
                         ? repo.state_load_error
-                        : repo.current_action ?? "Awaiting tribute"}
+                        : repo.current_action ?? "Waiting for a labeled PR"}
                 </div>
               </button>
             );

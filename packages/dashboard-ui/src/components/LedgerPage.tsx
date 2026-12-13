@@ -14,66 +14,22 @@ export function LedgerPage({ priorityWork, recentSignals, nowMs, onSelectRepo }:
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
       <OrnateFrame
-        title="Priority Ledger"
-        subtitle="Ranked by pending decrees, afflictions, active rites, and queue depth"
+        title="Queue by repository"
+        subtitle="Approvals, errors, active runs and queue size determine priority."
         right={<span className="font-mono text-xs text-[var(--color-primary)]">{priorityWork.length} entries</span>}
         className="lg:col-span-8"
       >
-        {priorityWork.length === 0 ? (
-          <p className="py-12 text-center font-display text-xs tracking-widest text-[var(--color-text-subtle)] uppercase">
-            The queues lie quiet
-          </p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-[var(--color-border)] font-display text-xs tracking-[0.12em] text-[var(--color-primary)] uppercase">
-                <tr>
-                  <th className="pb-2.5 pr-3">Vault</th>
-                  <th className="pb-2.5 pr-3">State</th>
-                  <th className="pb-2.5 pr-3">Rite</th>
-                  <th className="pb-2.5 pr-3">PR</th>
-                  <th className="pb-2.5 pr-3">Age</th>
-                  <th className="pb-2.5">Omen / Signal</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--color-border-subtle)]">
-                {priorityWork.map((item) => (
-                  <tr
-                    key={item.repo_name}
-                    onClick={() => onSelectRepo(item.repo_name)}
-                    className="cursor-pointer transition hover:bg-[var(--color-surface-2)]/70"
-                  >
-                    <td className="py-2.5 pr-3 font-mono font-medium text-[var(--color-text)]">
-                      {item.repo_name}
-                    </td>
-                    <td className="py-2.5 pr-3">
-                      <StatusBadge statusKey={item.status_key} />
-                    </td>
-                    <td className="py-2.5 pr-3 font-mono text-[var(--color-text-muted)]">{item.work}</td>
-                    <td className="py-2.5 pr-3 font-mono text-[var(--color-primary-bright)]">{item.pr}</td>
-                    <td className="py-2.5 pr-3 font-mono text-[var(--color-text-subtle)]">
-                      {formatAge(item.last_update, nowMs)}
-                    </td>
-                    <td className="max-w-xs truncate py-2.5 font-mono text-[var(--color-text-muted)]">
-                      {item.signal}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+        <QueueTable priorityWork={priorityWork} nowMs={nowMs} onSelectRepo={onSelectRepo} />
       </OrnateFrame>
 
       <OrnateFrame
-        title="Live Chronicle"
-        subtitle="Most recent whispers across vaults"
-        right={<span className="font-mono text-xs text-[var(--color-primary)]">{recentSignals.length} vaults</span>}
+        title="Recent activity"
+        right={<span className="font-mono text-xs text-[var(--color-primary)]">{recentSignals.length} repositories</span>}
         className="lg:col-span-4"
       >
         {recentSignals.length === 0 ? (
-          <p className="py-12 text-center font-display text-xs tracking-widest text-[var(--color-text-subtle)] uppercase">
-            Awaiting first omen...
+          <p className="py-12 text-center text-sm text-[var(--color-text-subtle)]">
+            Waiting for the first update.
           </p>
         ) : (
           <ul className="space-y-2">
@@ -85,11 +41,11 @@ export function LedgerPage({ priorityWork, recentSignals, nowMs, onSelectRepo }:
                   className="sanctum-relic w-full p-3 text-left"
                 >
                   <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="flex items-center gap-1.5 font-mono font-semibold text-[var(--color-text)]">
-                      {sig.is_problem && <span className="text-[var(--color-red)]">☠</span>}
+                    <span className="flex items-center gap-2 font-mono font-semibold text-[var(--color-text)]">
+                      {sig.is_problem && <span className="shrink-0 text-[var(--color-red)]">Error</span>}
                       {sig.repo_name}
                     </span>
-                    <span className="font-mono text-xs text-[var(--color-text-subtle)]">
+                    <span className="whitespace-nowrap font-mono text-xs text-[var(--color-text-subtle)]">
                       {formatAge(sig.last_update, nowMs)}
                     </span>
                   </div>
@@ -102,4 +58,61 @@ export function LedgerPage({ priorityWork, recentSignals, nowMs, onSelectRepo }:
       </OrnateFrame>
     </div>
   );
+}
+
+export function QueueTable({ priorityWork, nowMs, onSelectRepo }: Omit<LedgerPageProps, "recentSignals">) {
+  return priorityWork.length === 0 ? (
+    <p className="py-12 text-center text-sm text-[var(--color-text-subtle)]">
+      No repositories in the queue.
+    </p>
+  ) : (
+    <div className="@container">
+      <table className="block w-full text-left text-sm @2xl:table">
+        <thead className="sr-only border-b @2xl:not-sr-only border-[var(--color-border)] text-xs text-[var(--color-primary)]">
+          <tr>
+            <th className="pb-3 pr-3">Repository</th>
+            <th className="pb-3 pr-3">State</th>
+            <th className="pb-3 pr-3">Work</th>
+            <th className="pb-3 pr-3">PR</th>
+            <th className="pb-3 pr-3">Age</th>
+            <th className="pb-3">Latest update</th>
+          </tr>
+        </thead>
+        <tbody className="block @2xl:table-row-group divide-y divide-[var(--color-border-subtle)]">
+          {priorityWork.map((item) => (
+            <tr
+              key={item.repo_name}
+              onClick={() => onSelectRepo(item.repo_name)}
+              className="flex cursor-pointer flex-wrap items-center gap-x-3 gap-y-2 py-3 transition @2xl:table-row hover:bg-[var(--color-surface-2)]/70"
+            >
+              <td className="w-full font-mono @2xl:w-auto @2xl:py-3 @2xl:pr-3 font-medium text-[var(--color-text)]">
+                <button type="button" className="text-left text-[var(--color-primary-bright)] hover:underline" onClick={(event) => {
+                  event.stopPropagation();
+                  onSelectRepo(item.repo_name);
+                }}>{item.repo_name}</button>
+              </td>
+              <td className="whitespace-nowrap @2xl:py-3 @2xl:pr-3">
+                <StatusBadge statusKey={item.status_key} />
+              </td>
+              <td className="@2xl:py-3 @2xl:pr-3 text-xs text-[var(--color-text-muted)]">{workLabel(item.work)}</td>
+              <td className="whitespace-nowrap @2xl:py-3 @2xl:pr-3 text-xs text-[var(--color-primary-bright)]">{item.pr}</td>
+              <td className="ml-auto whitespace-nowrap @2xl:py-3 @2xl:pr-3 text-xs text-[var(--color-text-subtle)]">
+                {formatAge(item.last_update, nowMs)}
+              </td>
+              <td className="w-full @2xl:w-auto @2xl:max-w-xs @2xl:py-3 text-xs text-[var(--color-text-muted)]">
+                <span className="line-clamp-2" title={item.signal}>{item.signal}</span>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function workLabel(work: string): string {
+  if (work === "confirm") return "Approval required";
+  if (work === "problem") return "Needs attention";
+  if (work === "agent") return "Agent running";
+  return work.replace(/^r(\d+)\/l(\d+)$/, "$1 review · $2 landing");
 }
