@@ -348,6 +348,8 @@ describe("PR processor model", () => {
   test("classifies PR failures as blocked only when human or external action is needed", () => {
     assert.equal(classifyPrFailureState("needs credentials before continuing"), "blocked");
     assert.equal(classifyPrFailureState("test suite failed"), "failed");
+    assert.equal(classifyPrFailureState("SOX compliance check failed: missing Jira tracking link"), "failed:compliance");
+    assert.equal(classifyPrFailureState("Mend security scan found CVE-2026-1234 vulnerability"), "failed:security");
     assert.equal(classifyPrFailureState("", { error: "manual approval required" }), "blocked");
     assert.equal(classifyPrFailureState("", { needs: ["rate limit reset"] }), "blocked");
     assert.equal(classifyPrFailureState("", { status: "blocked" }), "blocked");

@@ -21,7 +21,9 @@ import type { ReviewGateStatus } from "./review_gate_model";
 import type { RemediationPolicyDecision } from "./remediation_policy_model";
 
 export type PrProcessingMode = "for-review" | "for-landing" | string;
-export type PrProcessingFailureState = "blocked" | "failed";
+import { isComplianceFailureText, isSecurityFailureText } from "./pr_state";
+
+export type PrProcessingFailureState = "blocked" | "failed" | "failed:compliance" | "failed:security";
 
 export interface NormalizedPrProcessingInput {
   pr_number: number;
@@ -114,7 +116,7 @@ export interface PrAgentResultDecision {
   success: boolean;
   failure_reason: string | null;
   failure_state: PrProcessingFailureState | null;
-  gate_status: "pass" | PrProcessingFailureState;
+  gate_status: "pass" | "blocked" | "failed";
   gate_explanation: string;
 }
 
@@ -242,6 +244,14 @@ export function classifyPrFailureState(
     .join(" ")
     .toLowerCase();
 
+  if (isSecurityFailureText(text)) {
+    return "failed:security";
+  }
+
+  if (isComplianceFailureText(text)) {
+    return "failed:compliance";
+  }
+
   if (
     /\b(blocked|need|needs|needed|requires?|manual|human|approval|permission|permissions|credential|credentials|auth|authentication|authorization|rate limit)\b/.test(
       text,
@@ -277,11 +287,12 @@ export function classifyPrAgentResult(
     ? mergeVerification.failure_reason
     : piAgentFailureReason(result.returncode, result.result, result.stderr, result.stdout);
   const failureState = classifyPrFailureState(failureReason, result.result);
+  const gateStatus: "blocked" | "failed" = failureState === "blocked" ? "blocked" : "failed";
   return {
     success: false,
     failure_reason: failureReason,
     failure_state: failureState,
-    gate_status: failureState,
+    gate_status: gateStatus,
     gate_explanation: failureReason,
   };
 }
