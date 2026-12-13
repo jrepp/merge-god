@@ -4,7 +4,13 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { DashboardController, processFailureReason } from "../dashboard_runtime";
+import {
+  DashboardController,
+  parseWorkerProfiles,
+  processFailureReason,
+  resolveWorkerProfileWithFailover,
+  workerProfileKey,
+} from "../dashboard_runtime";
 import { startDashboardServer } from "../dashboard_server";
 import { parseDashboardCliArgs } from "../dashboard";
 import type { DashboardSnapshot } from "../dashboard_projections";
@@ -324,11 +330,42 @@ describe("dashboard runtime + HTTP/SSE server", () => {
       assert.equal(notifJson.notifications[0]?.pr_number, 99);
       assert.equal(notifJson.notifications[0]?.delivered, true);
 
+      // Model provider metrics endpoint
+      const metricsRes = await fetch(`${server.url}/api/model-metrics`);
+      assert.equal(metricsRes.status, 200);
+      const metricsJson = (await metricsRes.json()) as { count: number; metrics: unknown[] };
+      assert.equal(Array.isArray(metricsJson.metrics), true);
+
       abort.abort();
     } finally {
       controller.stopAll();
       await server.stop();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("parseWorkerProfiles and resolveWorkerProfileWithFailover rotate away from failed providers", () => {
+    const profiles = parseWorkerProfiles([
+      { name: "primary", provider: "provider-a", model: "model-1" },
+      { name: "backup", provider: "provider-b", model: "model-2" },
+    ]);
+    assert.equal(profiles.length, 2);
+    assert.equal(workerProfileKey(profiles[0]!), "provider-a/model-1");
+
+    const noFailure = resolveWorkerProfileWithFailover(0, profiles, new Set());
+    assert.equal(noFailure.profile?.model, "model-1");
+    assert.equal(noFailure.failedOver, false);
+
+    const failedPrimary = resolveWorkerProfileWithFailover(0, profiles, new Set(["provider-a/model-1"]));
+    assert.equal(failedPrimary.profile?.model, "model-2");
+    assert.equal(failedPrimary.failedOver, true);
+
+    const allFailed = resolveWorkerProfileWithFailover(
+      0,
+      profiles,
+      new Set(["provider-a/model-1", "provider-b/model-2"]),
+    );
+    assert.equal(allFailed.profile?.model, "model-2");
+    assert.equal(allFailed.failedOver, true);
   });
 });

@@ -244,6 +244,12 @@ export async function startDashboardServer(
       return;
     }
 
+    if (method === "GET" && pathname === "/api/model-metrics") {
+      const metrics = controller.getModelProviderMetrics();
+      sendJson(res, 200, { count: metrics.length, metrics });
+      return;
+    }
+
     if (method === "POST" && pathname === "/api/workers") {
       let body: Record<string, unknown>;
       try {

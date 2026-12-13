@@ -70,6 +70,19 @@ export interface NotificationRecord {
   created_at: string;
 }
 
+export interface ModelProviderMetric {
+  provider: string;
+  model: string;
+  runs: number;
+  successes: number;
+  failures: number;
+  success_rate: number;
+  avg_duration_ms: number;
+  last_success_at: string | null;
+  last_failure_at: string | null;
+  last_error: string | null;
+}
+
 /** Current time as an ISO-8601 UTC string (mirrors `datetime.now(UTC).isoformat()`). */
 function nowIso(): string {
   return new Date().toISOString();
@@ -194,6 +207,21 @@ export class AppStore {
 
       CREATE INDEX IF NOT EXISTS idx_notifications_created_at
       ON notifications(created_at DESC, id DESC);
+
+      CREATE TABLE IF NOT EXISTS model_attempts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          repo_name TEXT NOT NULL,
+          pr_number INTEGER,
+          provider TEXT NOT NULL,
+          model TEXT NOT NULL,
+          success INTEGER NOT NULL DEFAULT 0,
+          duration_ms INTEGER NOT NULL DEFAULT 0,
+          error_message TEXT,
+          created_at TIMESTAMP NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_model_attempts_provider_model
+      ON model_attempts(provider, model, id DESC);
 
       CREATE TABLE IF NOT EXISTS agent_sessions (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3277,5 +3305,77 @@ export class AppStore {
       error_message: strOrNull(row["error_message"]),
       created_at: String(row["created_at"]),
     }));
+  }
+
+  recordModelAttempt(input: {
+    repo_name: string;
+    pr_number?: number | null;
+    provider: string;
+    model: string;
+    success: boolean;
+    duration_ms: number;
+    error_message?: string | null;
+    created_at?: string;
+  }): void {
+    const createdAt = input.created_at ?? nowIso();
+    this.db.prepare(`
+      INSERT INTO model_attempts (
+        repo_name, pr_number, provider, model, success, duration_ms, error_message, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      input.repo_name,
+      input.pr_number ?? null,
+      input.provider,
+      input.model,
+      b2i(input.success),
+      Math.max(0, Math.round(input.duration_ms)),
+      input.error_message ?? null,
+      createdAt,
+    );
+  }
+
+  listModelProviderMetrics(): ModelProviderMetric[] {
+    const rows = this.db.prepare(`
+      SELECT
+        provider,
+        model,
+        COUNT(*) AS runs,
+        SUM(CASE WHEN success = 1 THEN 1 ELSE 0 END) AS successes,
+        SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END) AS failures,
+        AVG(duration_ms) AS avg_duration_ms,
+        MAX(CASE WHEN success = 1 THEN created_at ELSE NULL END) AS last_success_at,
+        MAX(CASE WHEN success = 0 THEN created_at ELSE NULL END) AS last_failure_at,
+        (
+          SELECT ma2.error_message
+          FROM model_attempts ma2
+          WHERE ma2.provider = model_attempts.provider
+            AND ma2.model = model_attempts.model
+            AND ma2.success = 0
+            AND ma2.error_message IS NOT NULL
+          ORDER BY ma2.id DESC
+          LIMIT 1
+        ) AS last_error
+      FROM model_attempts
+      GROUP BY provider, model
+      ORDER BY runs DESC, provider ASC, model ASC
+    `).all() as Record<string, unknown>[];
+
+    return rows.map((row) => {
+      const runs = Number(row["runs"] ?? 0);
+      const successes = Number(row["successes"] ?? 0);
+      const failures = Number(row["failures"] ?? 0);
+      return {
+        provider: String(row["provider"] ?? ""),
+        model: String(row["model"] ?? ""),
+        runs,
+        successes,
+        failures,
+        success_rate: runs > 0 ? Math.round((successes / runs) * 1000) / 10 : 0,
+        avg_duration_ms: Math.round(Number(row["avg_duration_ms"] ?? 0)),
+        last_success_at: strOrNull(row["last_success_at"]),
+        last_failure_at: strOrNull(row["last_failure_at"]),
+        last_error: strOrNull(row["last_error"]),
+      };
+    });
   }
 }

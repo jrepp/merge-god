@@ -27,6 +27,8 @@ export function SanctumOverviewPage({ snapshot, onNavigate, onRestartRepo }: San
   const hasRisk = fleet.problems > 0 || fleet.failing_ci > 0 || fleet.workflow_failed > 0;
   const queuedTotal = fleet.review_queue + fleet.landing_queue;
   const activeRuns = repos.filter((r) => r.processing_pr !== null || r.agent_running);
+  const workerProfiles = snapshot.worker_pool?.profiles ?? [];
+  const modelMetrics = snapshot.worker_pool?.metrics ?? [];
   const recentProblemAlerts = (snapshot.notifications ?? [])
     .filter((n) => ["high", "urgent", "max"].includes(n.priority.toLowerCase()))
     .slice(0, 3);
@@ -86,6 +88,57 @@ export function SanctumOverviewPage({ snapshot, onNavigate, onRestartRepo }: San
       )}
 
       {/* At-a-Glance Sanctum Altar */}
+      {(workerProfiles.length > 0 || modelMetrics.length > 0) && (
+        <OrnateFrame
+          title="Model Provider Pool & Failover Metrics"
+          subtitle="Active worker profiles and per-provider PR success/failure telemetry (auto-failover enabled)"
+          right={
+            <span className="font-mono text-xs text-[var(--color-primary-bright)]">
+              {workerProfiles.length} profile{workerProfiles.length === 1 ? "" : "s"}
+            </span>
+          }
+        >
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+            {workerProfiles.map((p, idx) => {
+              const m = modelMetrics.find((x) => x.provider === p.provider && x.model === p.model);
+              return (
+                <div
+                  key={`${p.provider}/${p.model}/${idx}`}
+                  className="border border-[var(--color-border)] bg-[var(--color-bg)]/75 p-3 font-mono text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[var(--color-primary-bright)]">
+                      Worker #{idx + 1}: {p.name}
+                    </span>
+                    <span className="border border-[var(--color-cyan)]/40 bg-[var(--color-cyan)]/10 px-1.5 py-0.5 text-[10px] text-[var(--color-cyan)]">
+                      {p.provider}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-[var(--color-text-muted)]">{p.model}</p>
+                  {m ? (
+                    <div className="mt-2 flex flex-wrap items-center gap-3 text-[11px]">
+                      <span>Runs: <strong>{m.runs}</strong></span>
+                      <span className="text-[var(--color-green)]">OK: <strong>{m.successes}</strong></span>
+                      <span className={m.failures > 0 ? "text-[var(--color-red)]" : "text-[var(--color-text-muted)]"}>
+                        Fail: <strong>{m.failures}</strong>
+                      </span>
+                      <span>Rate: <strong>{m.success_rate}%</strong></span>
+                      <span>Avg: <strong>{(m.avg_duration_ms / 1000).toFixed(1)}s</strong></span>
+                    </div>
+                  ) : (
+                    <p className="mt-2 text-[11px] text-[var(--color-text-subtle)]">No completed runs recorded yet</p>
+                  )}
+                  {m?.last_error && (
+                    <p className="mt-1 truncate text-[10px] text-[var(--color-red)]" title={m.last_error}>
+                      Last error: {m.last_error}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </OrnateFrame>
+      )}
       <OrnateFrame
         title="Sanctum of the Merge"
         subtitle="At-a-glance state of the fleet — choose a stage below to drill in"

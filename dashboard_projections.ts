@@ -245,10 +245,31 @@ export interface FleetOverviewSnapshot {
   status_counts: Record<string, number>;
 }
 
+export interface WorkerProfileSnapshot {
+  name: string;
+  provider: string;
+  model: string;
+}
+
+export interface ModelProviderMetricSnapshot {
+  provider: string;
+  model: string;
+  runs: number;
+  successes: number;
+  failures: number;
+  success_rate: number;
+  avg_duration_ms: number;
+  last_success_at: string | null;
+  last_failure_at: string | null;
+  last_error: string | null;
+}
+
 export interface WorkerPoolSnapshot {
   target_workers: number;
   active_workers: number;
   max_workers: number;
+  profiles?: WorkerProfileSnapshot[];
+  metrics?: ModelProviderMetricSnapshot[];
 }
 
 export interface NotificationSnapshot {
