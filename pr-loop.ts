@@ -2277,7 +2277,7 @@ export async function processPr(
     const failedCheckNames = extractFailedCheckNames(prContextDict);
     const prMode: "for-review" | "for-landing" = mode === "for-review" ? "for-review" : "for-landing";
     const preliminaryAgentDecision = classifyPrAgentResult(piResult, undefined, failedCheckNames, prMode);
-    const prDetailsAfterCompletion = preliminaryAgentDecision.success && prMode === "for-landing"
+    const prDetailsAfterCompletion = prMode === "for-landing"
       ? getPrDetails(prNumber)
       : undefined;
     const agentDecision = classifyPrAgentResult(piResult, prDetailsAfterCompletion, failedCheckNames, prMode);
