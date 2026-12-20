@@ -12,6 +12,12 @@
  */
 
 import { spawn } from "node:child_process";
+import { observedWorkPhase } from "./delivery_progress";
+import { validateGitRef } from "./git_ref";
+import { updatePiStreamErrorState } from "./pr_processor_model";
+import type { PullRequestReviewApi } from "@merge-god/github-sync";
+import { publishSemanticReview, reviewApiFromRepository } from "./review_publication";
+import { semanticReviewSchema, type SemanticReviewReceipt } from "./semantic_review";
 import { ExecutionPolicy } from "./execution_policy";
 import { randomBytes } from "node:crypto";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
@@ -169,6 +175,7 @@ export interface PiAgentTurnMeasurement {
 }
 
 export interface PiAgentProgress {
+  work_phase?: import("./delivery_progress").DeliveryPhase;
   action:
     | "agent_started"
     | "agent_completed"
@@ -176,6 +183,7 @@ export interface PiAgentProgress {
     | "turn_completed"
     | "assistant_turn"
     | "tool_started"
+    | "tool_progress"
     | "tool_completed"
     | "watchdog_restart";
   tool?: string;
@@ -188,6 +196,7 @@ export interface PiAgentProgress {
   output_tokens?: number;
   total_tokens?: number;
   cost_usd?: number;
+  error?: string;
 }
 
 export interface PiStartupEvent {
@@ -401,20 +410,27 @@ export function piAgentProgressFromRuntimeEvent(value: unknown): PiAgentProgress
     const msg = typeof event["message"] === "object" && event["message"] !== null
       ? (event["message"] as Record<string, unknown>)
       : {};
+    const stopReason = typeof msg["stopReason"] === "string" ? msg["stopReason"].trim() : "";
+    const errorMessage = typeof msg["errorMessage"] === "string" ? msg["errorMessage"].trim() : "";
+    const turnError = stopReason === "error" || errorMessage.length > 0
+      ? (errorMessage || "assistant turn ended with stopReason=error")
+      : undefined;
     const usage = typeof msg["usage"] === "object" && msg["usage"] !== null
       ? (msg["usage"] as Record<string, unknown>)
       : typeof event["usage"] === "object" && event["usage"] !== null
         ? (event["usage"] as Record<string, unknown>)
         : null;
-    if (!usage) return null;
-    const input = nonNegativeNumber(usage["input"] ?? usage["input_tokens"]);
-    const output = nonNegativeNumber(usage["output"] ?? usage["output_tokens"]);
-    const total = nonNegativeNumber(usage["totalTokens"] ?? usage["total_tokens"])
-      ?? (input !== null || output !== null ? (input ?? 0) + (output ?? 0) : null);
-    const costObj = typeof usage["cost"] === "object" && usage["cost"] !== null
+    if (!usage && !turnError) return null;
+    const input = usage ? nonNegativeNumber(usage["input"] ?? usage["input_tokens"]) : null;
+    const output = usage ? nonNegativeNumber(usage["output"] ?? usage["output_tokens"]) : null;
+    const total = usage
+      ? (nonNegativeNumber(usage["totalTokens"] ?? usage["total_tokens"])
+        ?? (input !== null || output !== null ? (input ?? 0) + (output ?? 0) : null))
+      : null;
+    const costObj = usage && typeof usage["cost"] === "object" && usage["cost"] !== null
       ? (usage["cost"] as Record<string, unknown>)
       : null;
-    const costUsd = nonNegativeNumber(costObj?.["total"] ?? usage["cost_usd"]);
+    const costUsd = usage ? nonNegativeNumber(costObj?.["total"] ?? usage["cost_usd"]) : null;
     const model = typeof msg["model"] === "string" ? msg["model"] : undefined;
     const provider = typeof msg["provider"] === "string" ? msg["provider"] : undefined;
     return {
@@ -425,10 +441,16 @@ export function piAgentProgressFromRuntimeEvent(value: unknown): PiAgentProgress
       ...(output !== null ? { output_tokens: output } : {}),
       ...(total !== null ? { total_tokens: total } : {}),
       ...(costUsd !== null ? { cost_usd: costUsd } : {}),
+      ...(turnError ? { error: turnError } : {}),
     };
   }
   if (event["type"] === "tool_execution_start" && typeof event["toolName"] === "string") {
-    return { action: "tool_started", tool: event["toolName"] };
+    const work = observedWorkPhase(event["toolName"], event["args"]);
+    return { action: "tool_started", tool: event["toolName"],
+      ...(work ? { work_phase: work.phase, detail: work.detail } : {}) };
+  }
+  if (event["type"] === "tool_execution_update" && typeof event["toolName"] === "string") {
+    return { action: "tool_progress", tool: event["toolName"], detail: "Tool output received; the command is still running." };
   }
   if (event["type"] === "tool_execution_end" && typeof event["toolName"] === "string") {
     const result = typeof event["result"] === "object" && event["result"] !== null
@@ -643,6 +665,9 @@ function* parents(dir: string): Generator<string> {
 export class CoordinationServer {
   private _work: WorkItem | null = null;
   private _result: JsonResult = null;
+  private _semanticReview: SemanticReviewReceipt | null = null;
+  private _reviewApi: PullRequestReviewApi | null = null;
+  private _reviewBusy = false;
   private _observations: AgentObservation[] = [];
   private _server: http.Server;
   private _trajectory: CoordinationTrajectoryBridge | null;
@@ -708,6 +733,7 @@ export class CoordinationServer {
   setWork(item: WorkItem): void {
     this._work = item;
     this._result = null;
+    this._semanticReview = null;
   }
 
   getWork(): WorkItem | null {
@@ -715,8 +741,69 @@ export class CoordinationServer {
   }
 
   setResult(result: Record<string, unknown>): void {
-    this._result = result;
-    for (const listener of this._resultListeners) listener(result);
+    const stored = { ...result };
+    delete stored["semantic_review"];
+    if (this._semanticReview) stored["semantic_review"] = this._semanticReview;
+    if (this._semanticReview?.parked) {
+      stored["status"] = "failure";
+      stored["error"] = "Changes requested: published blocking findings must be addressed and re-reviewed before resuming";
+    }
+    this._result = stored;
+    for (const listener of this._resultListeners) listener(stored);
+  }
+
+  setReviewApi(api: PullRequestReviewApi): void {
+    this._reviewApi = api;
+  }
+
+  private async reviewApi(): Promise<PullRequestReviewApi> {
+    if (!this._repoPath) throw new Error("Review publication requires an agent worktree");
+    this._reviewApi ??= await reviewApiFromRepository(this._repoPath);
+    return this._reviewApi;
+  }
+
+  private async publishReview(body: Record<string, unknown>): Promise<SemanticReviewReceipt> {
+    const work = this.getWork();
+    if (work?.kind !== "pr" || !Number.isInteger(work.pr_number) || (work.pr_number ?? 0) <= 0) throw new Error("Review publication requires a PR work item");
+    if (this._result !== null || this._reviewBusy) throw new Error("The run is already complete or a review publication is in progress");
+    this._reviewBusy = true;
+    this._semanticReview = null;
+    try {
+      const report = semanticReviewSchema.parse(body["review"]);
+      const receipt = await publishSemanticReview(await this.reviewApi(), work.pr_number!, report);
+      this._semanticReview = receipt;
+      this._agentObserver?.({ timestamp: new Date().toISOString(), level: receipt.parked ? "warning" : "info", category: "semantic_review",
+        summary: receipt.parked ? "Changes requested: blocking comments published; PR parked" : "Semantic and inline review published on the recorded PR head",
+        detail: receipt.review_url, needs: receipt.parked ? ["Address blocking findings and obtain re-review"] : [], signal_refs: [receipt.review_url, receipt.comment_url],
+        grounding_refs: [], suggested_next: receipt.parked ? "Stop work; await explicit re-review and unpark" : "Recheck current-head CI and repository merge rules" });
+      if (receipt.parked) this.setResult({ status: "failure", summary: report.summary });
+      return receipt;
+    } finally { this._reviewBusy = false; }
+  }
+
+  private async reviewReadiness(): Promise<{ allowed: boolean; reason: string }> {
+    if (this._result !== null) return { allowed: false, reason: "The run is already completed; no further merge attempt is allowed." };
+    if (this._reviewBusy) return { allowed: false, reason: "Review publication is in progress; wait for its result before attempting a merge." };
+    if (this.getWork()?.kind !== "pr") return { allowed: false, reason: "Issue agents open PRs for review; they do not merge them." };
+    const receipt = this._semanticReview;
+    if (!receipt || receipt.parked || receipt.report.coverage !== "complete" || receipt.report.gates.some((gate) => !["pass", "skipped"].includes(gate.status))) {
+      return { allowed: false, reason: "Publish a complete, non-blocking semantic review with mg_activity action=review before attempting a merge. Unknown gates are not passes; parked changes-requested reviews cannot merge." };
+    }
+    const api = await this.reviewApi();
+    const number = this.getWork()!.pr_number!;
+    const current = await api.getPullRequest(number);
+    if (current.state.toLowerCase() !== "open" || current.head_sha !== receipt.report.head_sha) return { allowed: false, reason: "PR head or state changed since the published review; re-review the current head." };
+    if (current.labels.some((label) => label.trim().toLowerCase() === "merge:changes-requested")) return { allowed: false, reason: "The PR is explicitly parked as merge:changes-requested. Re-review does not clear the park; an owner or authorized tool must explicitly unpark it." };
+    const decisions = new Map<string, string>();
+    const decisiveReviews = (await api.getReviews(number)).filter((review) => ["APPROVED", "CHANGES_REQUESTED"].includes(review.state));
+    if (decisiveReviews.some((review) => !review.author_login || !review.submitted_at || !Number.isFinite(Date.parse(review.submitted_at)))) {
+      return { allowed: false, reason: "Effective GitHub review chronology could not be verified; do not assume requested changes were cleared." };
+    }
+    for (const review of decisiveReviews.sort((left, right) => Date.parse(left.submitted_at!) - Date.parse(right.submitted_at!) || left.id - right.id)) {
+      decisions.set(review.author_login.toLowerCase(), review.state);
+    }
+    if ([...decisions.values()].includes("CHANGES_REQUESTED")) return { allowed: false, reason: "An outstanding GitHub review requests changes. Address its blocking comments and obtain re-review; a semantic review does not bypass that park." };
+    return { allowed: true, reason: "Semantic review is current. CI, independent approvals, and repository merge rules still apply." };
   }
 
   getResult(): JsonResult {
@@ -865,6 +952,11 @@ export class CoordinationServer {
   private _handleRequest(req: IncomingMessage, res: ServerResponse): void {
     const url = req.url ?? "/";
     if (req.method === "GET") {
+      if (url === "/review-readiness") {
+        this.reviewReadiness().then((readiness) => this._send(res, 200, { ok: true, ...readiness }))
+          .catch(() => this._send(res, 503, { ok: false, allowed: false, reason: "Current review readiness could not be verified" }));
+        return;
+      }
       if (url === "/health") {
         this._send(res, 200, { ok: true, service: "merge-god-coordination" });
         return;
@@ -920,6 +1012,12 @@ export class CoordinationServer {
       return;
     }
     if (req.method === "POST") {
+      if (url === "/review") {
+        this._readBody(req).then((body) => this.publishReview(body))
+          .then((review) => this._send(res, 200, { ok: true, review }))
+          .catch((error: unknown) => this._send(res, 400, { ok: false, error: String(error) }));
+        return;
+      }
       if (url === "/startup") {
         this._readBody(req)
           .then((body) => this.recordStartup(body))
@@ -928,8 +1026,16 @@ export class CoordinationServer {
         return;
       }
       if (url === "/result") {
+        if (this._reviewBusy) {
+          this._send(res, 409, { ok: false, error: "Review publication is in progress; finish it before reporting completion" });
+          return;
+        }
         this._readBody(req)
           .then((body) => {
+            if (this._reviewBusy) {
+              this._send(res, 409, { ok: false, error: "Review publication is in progress; finish it before reporting completion" });
+              return;
+            }
             this.setResult(body);
             this._send(res, 200, { ok: true });
           })
@@ -1407,6 +1513,7 @@ export interface PiAgentResult {
   stderr: string;
   result: JsonResult;
   tooling?: PiToolingSnapshot;
+  recovery_path?: string;
 }
 
 const PI_DOTENV_KEYS = new Set(["ZAI_API_KEY", "PI_PROVIDER", "PI_MODEL"]);
@@ -1642,7 +1749,16 @@ export async function runPiAgent(
       `+refs/pull/${workItem.pr_number}/head:${worktreeRef}`,
     ], { timeout: 120 });
   }
-  const worktree = gitOps.createDetachedWorktree(worktreeRef);
+  if (workItem.kind === "issue") {
+    const baseBranch = typeof workItem.base_branch === "string" ? workItem.base_branch : "main";
+    if (!Number.isInteger(workItem.issue_number) || (workItem.issue_number ?? 0) <= 0 || !validateGitRef(baseBranch)) {
+      throw new Error("Issue work requires a valid issue number and base branch");
+    }
+    worktreeRef = `refs/merge-god/issue-${workItem.issue_number}-base`;
+    gitOps.runGit(["fetch", "origin", `+refs/heads/${baseBranch}:${worktreeRef}`], { timeout: 120 });
+  }
+  const worktree = gitOps.createDetachedWorktree(worktreeRef,
+    typeof workItem.head_branch === "string" ? workItem.head_branch : undefined);
   let agentSucceeded = false;
   linkNodeModulesIntoWorktree(repoPath, worktree.path);
   const server = new CoordinationServer(
@@ -1697,6 +1813,9 @@ export async function runPiAgent(
   try {
     server.setWork({
       ...workItem,
+      prompt: worktree.recovered
+        ? `${workItem.prompt}\n\nRecovery: this worktree contains preserved work from an interrupted attempt. Inspect git status, the index, commits, and any merge/rebase in progress before editing. Resume that work; do not reset, clean, or replay completed mutations blindly.`
+        : workItem.prompt,
       repo_path: worktree.path,
       source_repo_path: workItem.repo_path ?? repoPath,
       trace_context: traceContext,
@@ -1720,6 +1839,7 @@ export async function runPiAgent(
     let toolBudgetExceeded = false;
     let timedOut = false;
     let restarts = 0;
+    let unrecoveredPiError: string | null = null;
     let exit: { code: number; error?: unknown } = { code: -1 };
     const overallDeadline = Date.now() + timeout * 1000;
 
@@ -1730,6 +1850,7 @@ export async function runPiAgent(
         break;
       }
 
+      unrecoveredPiError = null;
       const proc = spawn("pi", injection.cli_args, {
         cwd: worktree.path,
         env,
@@ -1743,6 +1864,41 @@ export async function runPiAgent(
       let completionTimer: NodeJS.Timeout | null = null;
       let forceKillTimer: NodeJS.Timeout | null = null;
 
+      const consumeJsonLine = (line: string): void => {
+        if (!line) return;
+        try {
+          const parsed = JSON.parse(line);
+          unrecoveredPiError = updatePiStreamErrorState(unrecoveredPiError, parsed);
+          const progress = piAgentProgressFromRuntimeEvent(parsed);
+          if (progress) {
+            if (progressObserver) progressObserver(progress);
+            if (progress.action === "tool_started") {
+              const toolName = typeof progress.tool === "string" ? progress.tool : "";
+              const isCoordinationTool =
+                toolName === PI_TOOL_NAMES.complete ||
+                toolName === PI_TOOL_NAMES.activity ||
+                toolName === PI_TOOL_NAMES.context;
+              if (!isCoordinationTool) {
+                toolCallsStarted += 1;
+              }
+              if (
+                maxToolCalls !== null &&
+                !isCoordinationTool &&
+                toolCallsStarted > maxToolCalls &&
+                !toolBudgetExceeded &&
+                !processClosed
+              ) {
+                toolBudgetExceeded = true;
+                proc.kill("SIGTERM");
+                forceKillTimer = setTimeout(() => proc.kill("SIGKILL"), 2000);
+              }
+            }
+          }
+        } catch {
+          // Pi can emit non-JSON diagnostic lines; they are retained in stdout.
+        }
+      };
+
       proc.stdout.setEncoding("utf8");
       proc.stderr.setEncoding("utf8");
       proc.stdout.on("data", (chunk: string) => {
@@ -1754,36 +1910,7 @@ export async function runPiAgent(
           if (newline < 0) break;
           const line = stdoutLineBuffer.slice(0, newline).trim();
           stdoutLineBuffer = stdoutLineBuffer.slice(newline + 1);
-          if (!line) continue;
-          try {
-            const progress = piAgentProgressFromRuntimeEvent(JSON.parse(line));
-            if (progress) {
-              if (progressObserver) progressObserver(progress);
-              if (progress.action === "tool_started") {
-                const toolName = typeof progress.tool === "string" ? progress.tool : "";
-                const isCoordinationTool =
-                  toolName === PI_TOOL_NAMES.complete ||
-                  toolName === PI_TOOL_NAMES.activity ||
-                  toolName === PI_TOOL_NAMES.context;
-                if (!isCoordinationTool) {
-                  toolCallsStarted += 1;
-                }
-                if (
-                  maxToolCalls !== null &&
-                  !isCoordinationTool &&
-                  toolCallsStarted > maxToolCalls &&
-                  !toolBudgetExceeded &&
-                  !processClosed
-                ) {
-                  toolBudgetExceeded = true;
-                  proc.kill("SIGTERM");
-                  forceKillTimer = setTimeout(() => proc.kill("SIGKILL"), 2000);
-                }
-              }
-            }
-          } catch {
-            // Pi can emit non-JSON diagnostic lines; they are retained in stdout.
-          }
+          consumeJsonLine(line);
         }
       });
       proc.stderr.on("data", (chunk: string) => {
@@ -1832,9 +1959,15 @@ export async function runPiAgent(
           resolve(result);
         };
         proc.on("error", (error) => settle({ code: -1, error }));
-        proc.on("close", (code) => settle({
-          code: terminationRequestedAfterCompletion ? 0 : (code ?? -1),
-        }));
+        proc.on("close", (code) => {
+          if (stdoutLineBuffer.trim()) {
+            consumeJsonLine(stdoutLineBuffer.trim());
+            stdoutLineBuffer = "";
+          }
+          settle({
+            code: terminationRequestedAfterCompletion ? 0 : (code ?? -1),
+          });
+        });
       });
 
       if (stalled) {
@@ -1865,6 +1998,13 @@ export async function runPiAgent(
     if (exit.error) {
       stderr += stderr.endsWith("\n") || stderr.length === 0 ? String(exit.error) : `\n${String(exit.error)}`;
     }
+    if (server.getResult() === null && unrecoveredPiError) {
+      const msg = `pi runtime error: ${unrecoveredPiError}\n`;
+      stderr += stderr.endsWith("\n") || stderr.length === 0 ? msg : `\n${msg}`;
+      if (exit.code === 0) {
+        exit = { ...exit, code: 1 };
+      }
+    }
     await server.finalizeToolCalls();
     const tooling = server.getToolingSnapshot();
     const result: PiAgentResult = {
@@ -1874,8 +2014,24 @@ export async function runPiAgent(
       result: server.getResult(),
       tooling,
     };
+    const explicitlySucceeded = result.returncode === 0 && result.result?.["status"] === "success" && result.result?.["auto_finalized"] !== true;
+    const targetBranch = typeof workItem.head_branch === "string" && workItem.head_branch.trim()
+      ? workItem.head_branch.trim() : undefined;
+    const finalized = worktree.finalize({
+      policy: explicitlySucceeded && targetBranch ? "push_or_preserve" : "preserve",
+      targetBranch,
+      reason: explicitlySucceeded ? "agent_completed" : "agent_failed_or_aborted",
+    });
+    if (finalized.recovery_path) {
+      result.recovery_path = finalized.recovery_path;
+      if (explicitlySucceeded) {
+        result.returncode = 1;
+        result.result = { ...result.result, status: "failure",
+          error: `Agent work is only preserved locally at ${finalized.recovery_path}; changes were not safely published` };
+      }
+    }
     const resultStatus = typeof result.result?.["status"] === "string" ? result.result["status"] : null;
-    const success = result.returncode === 0 && resultStatus === "success";
+    const success = result.returncode === 0 && resultStatus === "success" && result.result?.["auto_finalized"] !== true;
     agentSucceeded = success;
     const completedAt = new Date();
     const duration = (completedAt.getTime() - startedAt) / 1000;
@@ -1928,7 +2084,7 @@ export async function runPiAgent(
         ? workItem.head_branch.trim()
         : undefined;
     worktree.finalize({
-      policy: agentSucceeded && targetBranch ? "push_or_drop" : "drop",
+      policy: "preserve",
       targetBranch,
       reason: agentSucceeded ? "agent_completed" : "agent_failed_or_aborted",
     });

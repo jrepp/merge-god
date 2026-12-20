@@ -1,3 +1,6 @@
+import type { DeliveryProgress } from "../../../delivery_progress";
+export type { DeliveryProgress, DeliveryPhase } from "../../../delivery_progress";
+
 export interface PrQueueDisplayInfo {
   number: number;
   title: string;
@@ -136,6 +139,8 @@ export interface AgentTelemetrySnapshot {
 }
 
 export interface RepoSnapshot {
+  delivery?: DeliveryProgress | null;
+  delivery_history?: DeliveryProgress[];
   name: string;
   path: string;
   repo: string | null;
@@ -151,6 +156,7 @@ export interface RepoSnapshot {
   stats: RepoStatsSnapshot;
   pr_queue: PrQueueSnapshot;
   processing_pr: ProcessingPrSnapshot | null;
+  processing_issue?: { number: number; title: string; started_at: string } | null;
   agent_running: boolean;
   current_agent_invocation: AgentInvocationSnapshot | null;
   agent_history: AgentInvocationSnapshot[];
@@ -247,6 +253,8 @@ export interface ModelEvalRunSnapshot {
 export type WorkerRunPattern = "failover" | "retry" | "side_by_side";
 
 export interface WorkerPoolSnapshot {
+  state?: "running" | "paused" | "parked";
+  parked_reason?: string | null;
   target_workers: number;
   active_workers: number;
   max_workers: number;

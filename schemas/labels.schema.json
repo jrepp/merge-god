@@ -19,6 +19,7 @@
       "type": "string",
       "description": "Canonical merge-god label names. Comparison is case-insensitive and whitespace-normalized (spaces fold to dashes) in merge-god, but these are the exact spellings used by automation.",
       "enum": [
+        "merge:changes-requested",
         "for-landing",
         "for-review",
         "for-impl",
@@ -78,6 +79,7 @@
       "description": "A label observed on a PR or issue, normalized the way merge-god normalizes it: trimmed, lowercased, internal whitespace folded to dashes.",
       "pattern": "^[a-z0-9][a-z0-9:.-]*$",
       "enum": [
+        "merge:changes-requested",
         "for-landing",
         "for-review",
         "for-impl",
@@ -114,14 +116,14 @@
     }
   },
   "x-merge-god": {
-    "version": "1.0.0",
+    "version": "1.1.0",
     "normalization": "Labels are compared after trim + lowercase; internal whitespace and underscores fold to dashes for remediation modes and annotation labels.",
     "families": [
       {
         "id": "intent",
         "labels": ["for-landing", "for-review", "for-impl", "duplicate"],
         "direction": "operator-input",
-        "written_by": "humans or external tools; automation never removes or rewrites these (new-pr may repair a contradictory for-review/for-landing pair)",
+        "written_by": "humans or external tools; automation preserves PR intent labels (new-pr may repair a contradictory pair); for-impl is removed only after a verified implementation PR handoff",
         "applies_to": {
           "default": "pull_request",
           "for-impl": "issue"
@@ -143,24 +145,25 @@
       },
       {
         "id": "state",
-        "labels": ["merge:ready", "merge:processing", "merge:embarked", "merge:blocked", "merge:failed", "failed:compliance", "failed:security", "merge:complete"],
+        "labels": ["merge:ready", "merge:processing", "merge:embarked", "merge:blocked", "merge:changes-requested", "merge:failed", "failed:compliance", "failed:security", "merge:complete"],
         "direction": "automation-output",
         "written_by": "merge-god",
         "applies_to": "pull_request",
         "cardinality": "exactly one per PR at all times; automation adds the target then removes all others",
-        "active_states": ["processing", "embarked", "blocked", "failed", "failed:compliance", "failed:security", "complete"],
+        "active_states": ["processing", "embarked", "blocked", "changes_requested", "failed", "failed:compliance", "failed:security", "complete"],
         "active_state_behavior": "an active state label is a re-entry lock: discovery skips the PR until a human or tool clears it (merge:ready is not active and does not block)",
         "transitions": {
           "merge:ready": "initial/retry state; also restored when a run fails without a human-blocker signal",
           "merge:processing": "set when the agent starts working the PR",
           "merge:embarked": "set when the PR joins a grouped embark cohort",
           "merge:blocked": "set on user decline, empty PR details, read-only remediation runtime, or failure text matching blocked/need/manual/human/approval/permission/credential/rate-limit signals",
+          "merge:changes-requested": "set only after blocking review findings and their semantic-gate summary are published; parks the PR until changes and explicit re-review/unpark, never automatically cleared by a new commit",
           "merge:failed": "set when a run fails without a human-blocker signal",
           "failed:compliance": "set when failing SOX, compliance, audit, license, DCO/CLA, or governance policy checks block landing",
           "failed:security": "set when failing security, vulnerability, secret-scanning, or supply-chain checks block landing",
           "merge:complete": "set on agent success plus a verified merge, or when duplicate analysis confirms the PR already landed"
         },
-        "retry_rule": "clear the terminal state label (merge:blocked, merge:failed, failed:compliance, failed:security, merge:complete) to let merge-god retry a PR"
+        "retry_rule": "clear the terminal state label (merge:blocked, merge:changes-requested, merge:failed, failed:compliance, failed:security, merge:complete) to let merge-god retry a PR; changes-requested requires addressing published blockers and re-review, not just pushing a commit"
       },
       {
         "id": "remediation",

@@ -1,3 +1,4 @@
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { PI_TOOL_NAMES } from "../../pi/tool_contract.ts";
 import { createFetchCoordinationClient } from "../../pi/agent_interactions.ts";
 
@@ -58,7 +59,15 @@ if (scenario === "tool_throw" || scenario === "tool_timeout") {
 }
 
 process.on("SIGTERM", () => process.exit(143));
-console.log(JSON.stringify({ scenario, zaiApiKeyLoaded: process.env.ZAI_API_KEY === "fake-zai-key" }));
+const attemptFile = process.env.MERGE_GOD_FAULT_ATTEMPT_FILE;
+const attempt = attemptFile && existsSync(attemptFile)
+  ? JSON.parse(readFileSync(attemptFile, "utf8")).attempt + 1
+  : 1;
+if (attemptFile) writeFileSync(attemptFile, JSON.stringify({ attempt }));
+console.log(JSON.stringify({
+  scenario, attempt, cwd: process.cwd(), instruction: process.argv.at(-1),
+  zaiApiKeyLoaded: process.env.ZAI_API_KEY === "fake-zai-key",
+}));
 
 const extension = extensionModule.createMergeGodPiExtension({
   client: createFetchCoordinationClient({
@@ -123,6 +132,21 @@ const extensionContext = {
     headers: { Authorization: "Bearer should-not-appear" },
   },
 };
+
+async function emitBoundary(event, payload) {
+  let current = { ...payload };
+  for (const handler of handlers.get(event) ?? []) {
+    const res = await handler(current, extensionContext);
+    if (res && typeof res === "object") {
+      current = {
+        ...current,
+        ...(Array.isArray(res.entries) ? { entries: res.entries } : {}),
+        ...(typeof res.continue === "boolean" ? { continue: res.continue } : {}),
+      };
+    }
+  }
+  return current;
+}
 
 async function emit(event, payload) {
   for (const handler of handlers.get(event) ?? []) await handler(payload, extensionContext);
@@ -274,14 +298,83 @@ async function runSuccessScenario() {
   await waitForOrchestratorShutdown();
 }
 
-if (scenario === "agent_stall_before_session") {
+if (scenario === "agent_stall_before_session" || (scenario === "agent_stall_then_success" && attempt === 1)) {
   await waitForOrchestratorShutdown();
 }
 
 await startTurn();
 
-if (scenario === "success" || scenario === "success_without_cost") {
+if (scenario === "success" || scenario === "success_without_cost" || scenario === "agent_stall_then_success") {
   await runSuccessScenario();
+} else if (scenario === "agent_narrative_without_completion") {
+  await callTool(PI_TOOL_NAMES.context, { view: "work" });
+  await emit("message_end", {
+    type: "message_end",
+    message: { ...assistantMessage, stopReason: "stop", content: [{ type: "text", text: "All checks passed; let me inspect one more file." }] },
+  });
+  await endTurn();
+  const boundary1 = await emitBoundary("agent_before_settle", {
+    type: "agent_before_settle",
+    outcome: "completed",
+    entries: [],
+    continue: false,
+    context: { canContinue: true },
+  });
+  if (boundary1.continue) {
+    // Even if the model ignores the reminder on the single continuation turn, a second reminder is not sent.
+    await emit("agent_start", { type: "agent_start" });
+    await emit("turn_start", { type: "turn_start", turnIndex: 1, timestamp: Date.now() });
+    await emit("message_end", {
+      type: "message_end",
+      message: { ...assistantMessage, stopReason: "stop", content: [{ type: "text", text: "Still prose only." }] },
+    });
+    await emit("turn_end", { type: "turn_end", turnIndex: 1, message: assistantMessage, toolResults: [] });
+    await emit("agent_end", { type: "agent_end", messages: [] });
+    const boundary2 = await emitBoundary("agent_before_settle", {
+      type: "agent_before_settle",
+      outcome: "completed",
+      entries: [],
+      continue: false,
+      context: { canContinue: true },
+    });
+    if (boundary2.continue) {
+      console.error("fault: agent_before_settle requested more than one continuation");
+      process.exit(51);
+    }
+  }
+  await emit("agent_settled", { type: "agent_settled", aborted: false });
+  process.exit(0);
+} else if (scenario === "agent_settle_reminder_completes") {
+  await callTool(PI_TOOL_NAMES.context, { view: "work" });
+  await emit("message_end", {
+    type: "message_end",
+    message: { ...assistantMessage, stopReason: "stop", content: [{ type: "text", text: "Finished verification." }] },
+  });
+  await endTurn();
+  const boundary = await emitBoundary("agent_before_settle", {
+    type: "agent_before_settle",
+    outcome: "completed",
+    entries: [],
+    continue: false,
+    context: { canContinue: true },
+  });
+  if (boundary.continue) {
+    await emit("agent_start", { type: "agent_start" });
+    await emit("turn_start", { type: "turn_start", turnIndex: 1, timestamp: Date.now() });
+    await callTool(PI_TOOL_NAMES.complete, {
+      status: "success",
+      summary: "completed after agent_before_settle reminder",
+    });
+    await emit("turn_end", { type: "turn_end", turnIndex: 1, message: assistantMessage, toolResults: [] });
+    await emit("agent_end", { type: "agent_end", messages: [] });
+  }
+  await emit("agent_settled", { type: "agent_settled", aborted: false });
+  await waitForOrchestratorShutdown();
+} else if (scenario === "agent_provider_http_401") {
+  await emit("after_provider_response", { status: 401, headers: {} });
+  await endTurn();
+  await emit("agent_settled", { type: "agent_settled", aborted: false });
+  process.exit(0);
 } else if (scenario === "agent_reported_failure") {
   await callTool(PI_TOOL_NAMES.complete, {
     status: "failure",

@@ -83,6 +83,44 @@
 }
 
 @layer components {
+  .delivery-board { border-color: var(--color-primary-dim); }
+  .delivery-dispatch { margin-bottom: 1rem; border-left: 2px solid var(--color-amber); padding: 0.5rem 0.75rem; background: var(--color-surface); color: var(--color-amber); font-size: 0.875rem; }
+  .delivery-live, .delivery-time, .delivery-footnote { font-family: var(--font-mono); font-size: 0.75rem; color: var(--color-text-muted); }
+  .delivery-counts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; padding-bottom: 1rem; }
+  .delivery-counts > div { display: flex; flex-direction: column; border-left: 2px solid var(--color-primary-dim); padding-left: 0.75rem; }
+  .delivery-counts strong { font-family: var(--font-display); font-size: 1.5rem; color: var(--color-primary-bright); }
+  .delivery-counts span { font-size: 0.875rem; }
+  .delivery-counts p { grid-column: 1 / -1; font-size: 0.75rem; color: var(--color-text-muted); }
+  .delivery-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+  .delivery-card { min-width: 0; padding: 1rem; border: 1px solid var(--color-border); border-top: 2px solid var(--color-primary); background: var(--color-bg); }
+  .delivery-card-heading, .delivery-card-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; }
+  .delivery-phase { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.875rem; font-weight: 600; color: var(--color-primary-bright); }
+  .delivery-card[data-phase="merged"] { border-top-color: var(--color-green); }
+  .delivery-card[data-phase="merged"] .delivery-phase { color: var(--color-green); }
+  .delivery-card:is([data-phase="blocked"], [data-phase="preserved"], [data-phase="changes_requested"]) { border-top-color: var(--color-amber); }
+  .delivery-card:is([data-phase="blocked"], [data-phase="preserved"], [data-phase="changes_requested"]) .delivery-phase { color: var(--color-amber); }
+  .delivery-card h3 { margin-top: 0.75rem; font-size: 1.125rem; font-weight: 600; }
+  .delivery-card h3 button { text-align: left; overflow-wrap: anywhere; }
+  .delivery-card h3 span { color: var(--color-primary-bright); }
+  .delivery-title { margin-top: 0.25rem; font-size: 0.875rem; color: var(--color-text-muted); }
+  .delivery-evidence { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.75rem; }
+  .delivery-evidence span { border: 1px solid var(--color-border); padding: 0.25rem 0.5rem; font-size: 0.75rem; font-family: var(--font-mono); color: var(--color-text); }
+  .delivery-detail, .delivery-card details { margin-top: 0.75rem; font-size: 0.875rem; }
+  .delivery-card details { color: var(--color-text-muted); }
+  .delivery-card summary { cursor: pointer; color: var(--color-primary-bright); }
+  .delivery-card details p, .delivery-card details code { display: block; margin-top: 0.5rem; overflow-wrap: anywhere; }
+  .delivery-steps { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 1rem; border-top: 1px solid var(--color-border); padding-top: 0.75rem; }
+  .delivery-steps li { padding: 0.25rem 0.5rem; font-size: 0.75rem; color: var(--color-text-muted); border-bottom: 2px solid var(--color-border); }
+  .delivery-steps [aria-current="step"] { color: var(--color-primary-bright); border-color: var(--color-primary-bright); font-weight: 600; }
+  .delivery-card-footer { margin-top: 1rem; font-size: 0.75rem; color: var(--color-text-muted); }
+  .delivery-card-footer .sanctum-btn { padding: 0.25rem 0.75rem; }
+  .delivery-empty { display: flex; align-items: flex-start; gap: 1rem; padding: 1rem 0; }
+  .delivery-empty svg { flex: none; color: var(--color-primary-bright); }
+  .delivery-empty h3 { font-family: var(--font-display); font-size: 1rem; color: var(--color-primary-bright); }
+  .delivery-empty p { margin-top: 0.5rem; font-size: 0.875rem; color: var(--color-text-muted); }
+  .delivery-footnote { margin-top: 1rem; }
+  @media (min-width: 768px) { .delivery-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
   .status-mark {
     width: 1.25rem;
     height: 1.25rem;

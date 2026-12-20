@@ -12,6 +12,7 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { SEMANTIC_REVIEW_TOOL_SCHEMA } from "../../review_contract.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   createAgentInteractionExecutor,
@@ -91,7 +92,7 @@ export function registerMergeGodPiExtension(
   const toolSurface: Array<Record<string, unknown>> = [];
   let surfaceRegistration: Promise<boolean> | null = null;
   const runtimePi = pi as unknown as {
-    on?: (event: string, handler: (event: any, context?: PiRuntimeContext) => Promise<void>) => void;
+    on?: (event: string, handler: (event: any, context?: PiRuntimeContext) => Promise<void | Record<string, unknown>>) => void;
     getAllTools?: () => Array<Record<string, unknown>>;
     getActiveTools?: () => string[];
     getThinkingLevel?: () => unknown;
@@ -218,7 +219,12 @@ export function registerMergeGodPiExtension(
   };
 
   let completionReported = false;
+  let completionReminderSent = false;
+  let reviewScheduledInTurn = false;
   let lastAssistantSummary = "";
+  let lastStopReason: string | null = null;
+  let lastErrorMessage: string | null = null;
+  let lastProviderHttpStatus: number | null = null;
 
   const extractAssistantText = (message: Record<string, unknown>): string => {
     const content = message["content"];
@@ -238,33 +244,54 @@ export function registerMergeGodPiExtension(
       const started = now();
       agentStartedAt = started.toISOString();
       agentStartedMs = started.getTime();
-      completionReported = false;
-      lastAssistantSummary = "";
-      runtimeModel = null;
-      runtimeTurnCount = 0;
-      runtimeToolCallCount = 0;
-      runtimeToolFailureCount = 0;
-      Object.assign(runtimeUsage, {
-        input_tokens: 0,
-        output_tokens: 0,
-        cache_creation_input_tokens: 0,
-        cache_read_input_tokens: 0,
-        total_tokens: 0,
-        cost_usd: 0,
-        cost_messages: 0,
-        messages: 0,
-      });
+      if (!completionReminderSent) {
+        completionReported = false;
+        lastAssistantSummary = "";
+        lastStopReason = null;
+        lastErrorMessage = null;
+        lastProviderHttpStatus = null;
+        runtimeModel = null;
+        runtimeTurnCount = 0;
+        runtimeToolCallCount = 0;
+        runtimeToolFailureCount = 0;
+        Object.assign(runtimeUsage, {
+          input_tokens: 0,
+          output_tokens: 0,
+          cache_creation_input_tokens: 0,
+          cache_read_input_tokens: 0,
+          total_tokens: 0,
+          cost_usd: 0,
+          cost_messages: 0,
+          messages: 0,
+        });
+      }
       await reportTrajectoryEvent("pi.agent.started", {
         status: "started",
         started_at: agentStartedAt,
         trace_context: traceContext(),
       });
     });
+    runtimePi.on!("after_provider_response", async (event) => {
+      const status = typeof event?.status === "number" ? event.status : null;
+      if (status === null) return;
+      if (status >= 400) {
+        lastProviderHttpStatus = status;
+      } else if (status >= 200 && status < 300) {
+        lastProviderHttpStatus = null;
+      }
+    });
     runtimePi.on!("message_end", async (event) => {
       const msg = event?.message;
       if (msg && typeof msg === "object" && msg["role"] === "assistant") {
-        const text = extractAssistantText(msg as Record<string, unknown>);
+        const msgObj = msg as Record<string, unknown>;
+        const text = extractAssistantText(msgObj);
         if (text) lastAssistantSummary = text.slice(0, 400);
+        lastStopReason = typeof msgObj["stopReason"] === "string" && msgObj["stopReason"].trim()
+          ? msgObj["stopReason"].trim()
+          : null;
+        lastErrorMessage = typeof msgObj["errorMessage"] === "string" && msgObj["errorMessage"].trim()
+          ? msgObj["errorMessage"].trim()
+          : null;
       }
       const telemetry = messageTelemetry(msg);
       if (!telemetry) return;
@@ -280,25 +307,60 @@ export function registerMergeGodPiExtension(
       runtimeUsage.messages++;
       if (typeof telemetry["model"] === "string") runtimeModel = telemetry["model"];
     });
+    runtimePi.on!("agent_before_settle", async (event) => {
+      if (
+        completionReported ||
+        completionReminderSent ||
+        runtimeUsage.total_tokens <= 0 ||
+        event?.outcome !== "completed" ||
+        event?.context?.canContinue === false ||
+        lastStopReason === "error" ||
+        lastStopReason === "aborted"
+      ) {
+        return;
+      }
+      completionReminderSent = true;
+      return {
+        entries: [
+          ...(Array.isArray(event?.entries) ? event.entries : []),
+          {
+            type: "custom_message",
+            customType: "merge-god-complete-reminder",
+            content: `You stopped without calling ${PI_TOOL_NAMES.complete}. Call ${PI_TOOL_NAMES.complete} now with your final status ("success" or "failure"), concise evidence-backed summary, and any merged/commits fields. Do not reply with prose only.`,
+            display: false,
+          },
+        ],
+        continue: true,
+      };
+    });
+    runtimePi.on!("agent_settled", async (event) => {
+      if (completionReported || event?.aborted === true) return;
+      if (lastProviderHttpStatus !== null && lastProviderHttpStatus >= 400 && !lastErrorMessage) {
+        console.error(
+          `pi runtime error: provider HTTP ${lastProviderHttpStatus}${runtimeModel ? ` (${runtimeModel})` : ""}`,
+        );
+      } else if (
+        runtimeUsage.messages > 0 &&
+        runtimeUsage.total_tokens === 0 &&
+        runtimeToolCallCount === 0 &&
+        !lastErrorMessage
+      ) {
+        console.error(
+          `pi runtime error: provider returned zero-token empty response${runtimeModel ? ` (${runtimeModel})` : ""} (possible expired session or gateway error)`,
+        );
+      }
+    });
     runtimePi.on!("agent_end", async () => {
       const completed = now();
       const automatic = exactRuntimeTelemetry();
       const usage = automatic?.["usage"] as Record<string, unknown> | undefined;
-      if (!completionReported && lastAssistantSummary.length > 0) {
-        completionReported = true;
-        const looksBlocked = /\b(blocked|cannot merge|unable to merge|failed to|unresolvable|cannot self-approve|review_required)\b/i.test(lastAssistantSummary);
-        await executeInteraction(
-          PI_TOOL_NAMES.complete,
-          mergeRuntimeTelemetry({
-            status: looksBlocked ? "failure" : "success",
-            summary: lastAssistantSummary,
-            ...(looksBlocked ? { error: lastAssistantSummary } : {}),
-            auto_finalized: true,
-          }),
-        );
-      }
       await reportTrajectoryEvent("pi.agent.completed", {
-        status: "completed",
+        status: completionReported ? "completed" : "incomplete",
+        summary: lastAssistantSummary,
+        stop_reason: lastStopReason,
+        error_message: lastErrorMessage,
+        provider_http_status: lastProviderHttpStatus,
+        completion_reminder_sent: completionReminderSent,
         started_at: agentStartedAt ?? completed.toISOString(),
         completed_at: completed.toISOString(),
         duration_ms: agentStartedMs === null ? 0 : Math.max(0, completed.getTime() - agentStartedMs),
@@ -311,6 +373,7 @@ export function registerMergeGodPiExtension(
       });
     });
     runtimePi.on!("session_start", async (event, context) => {
+      completionReminderSent = false;
       const activeTools = new Set(runtimePi.getActiveTools!());
       const configuredTools = runtimePi.getAllTools!().map((tool) => ({
         name: tool["name"],
@@ -491,13 +554,38 @@ export function registerMergeGodPiExtension(
     },
   } as any);
 
+  runtimePi.on?.("message_end", async (event) => {
+    if (event?.message?.role !== "assistant") return;
+    const content = Array.isArray(event.message.content) ? event.message.content : [];
+    reviewScheduledInTurn = content.some((value: unknown) => {
+      if (!value || typeof value !== "object") return false;
+      const block = value as Record<string, unknown>;
+      if (typeof block.type !== "string" || !["toolCall", "tool_use"].includes(block.type) || block.name !== PI_TOOL_NAMES.activity) return false;
+      let args = block.arguments ?? block.input;
+      if (typeof args === "string") { try { args = JSON.parse(args); } catch { return true; } }
+      return !args || typeof args !== "object" || (args as Record<string, unknown>)["action"] === "review";
+    });
+  });
+
+  runtimePi.on?.("tool_call", async (event) => {
+    const command = event?.toolName === "bash" ? event?.input?.command : null;
+    if (typeof command !== "string" || !/\bgh\b[\s\S]*\b(?:pr\s+merge|api\b[\s\S]*\/merge\b)/.test(command)) return;
+    if (reviewScheduledInTurn) return { block: true, reason: "Publish the review and wait for its result before merging; review and merge cannot run in parallel in one assistant turn." };
+    try {
+      const response = await client.request({ path: "/review-readiness", method: "GET" });
+      if (!response.ok || response.data?.allowed !== true) return { block: true, reason: response.data?.reason ?? "Publish a current semantic review before attempting a merge." };
+    } catch {
+      return { block: true, reason: "Cannot verify the current semantic review; merge is blocked until review readiness can be checked." };
+    }
+  });
+
   registerTool({
     name: PI_TOOL_NAMES.activity,
     label: "merge-god activity",
-    description: "Record observations and mutate durable trajectory state with an explicit action.",
+    description: "Publish a structured semantic and inline PR review with action=review, or record observations and durable trajectory state.",
     promptSnippet: "Record or change durable activity state.",
     promptGuidelines: [
-      `Use ${PI_TOOL_NAMES.activity} only for durable checkpoints, meaningful observations, or lifecycle changes.`,
+      `Use ${PI_TOOL_NAMES.activity} for durable checkpoints, meaningful observations, lifecycle changes, or action=review publication. Publish blocking findings before parking; do not merge after a parked review.`,
     ],
     parameters: {
       type: "object",
@@ -505,7 +593,7 @@ export function registerMergeGodPiExtension(
         action: {
           type: "string",
           enum: [...PI_ACTIVITY_ACTIONS],
-          description: "Lifecycle mutation to perform.",
+          description: "Lifecycle mutation or review publication to perform.",
         },
         event_type: { type: "string", description: "Required for action=event." },
         actor: { type: "string" },
@@ -534,12 +622,15 @@ export function registerMergeGodPiExtension(
         grounding_refs: { type: "array", items: { type: "string" } },
         confidence: { type: "number", minimum: 0, maximum: 1 },
         suggested_next: { type: "string" },
+        review: { ...SEMANTIC_REVIEW_TOOL_SCHEMA, description: "Required for action=review. Publish canonical semantic gates and confidence-qualified inline findings at the exact PR head. Blocking changes-requested reviews publish findings and then park and end the run." },
       },
       required: ["action"],
       additionalProperties: false,
     } as any,
     async execute(_toolCallId, params) {
-      return executeInteraction(PI_TOOL_NAMES.activity, params);
+      const result = await executeInteraction(PI_TOOL_NAMES.activity, params);
+      if (params.action === "review" && (result.details["data"] as { review?: { parked?: boolean } } | undefined)?.review?.parked) completionReported = true;
+      return result;
     },
   } as any);
 

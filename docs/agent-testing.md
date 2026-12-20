@@ -133,7 +133,71 @@ and sends that composed prompt to the configured upstream provider.
 
 Use the deterministic config to catch missing prompt sections or broken fixture
 normalization. Use the optimization config when changing the overlay instructions
-or comparing model behavior across recorded PR scenarios.
+or comparing model behavior across recorded PR scenarios. Live provider evaluation
+grades final message content only: reasoning-only responses and output-budget
+truncation are errors, never substitutes for a completed answer. The Pi model
+provider accepts a bounded `maxTokens` setting (128–4096; default 1024).
+
+A passing synthetic plan check is not a calibrated probability or proof of live
+review accuracy. Use the review-publication tests to verify deterministic park,
+head-binding, comment-order, and confidence-contract enforcement separately.
+
+### Recurring coordinator check-ins in Pi
+
+When you open a trusted Pi session at this repository's root, the project-local
+`.pi/extensions/coordinator.ts` hook starts a check-in every 30 minutes.
+Run `/reload` to discover the hook in an already-open session.
+
+```text
+/mg-coordinator status   Show the next check or whether monitoring is stopped
+/mg-coordinator now      Request a check now (also works while stopped)
+/mg-coordinator stop     Stop recurring checks and discard a deferred check
+/mg-coordinator start    Resume the 30-minute schedule
+```
+
+Each check prompts the agent to inspect the configured service, workers, queue,
+PR/CI state, and recorded performance, then run `npm run prompt:eval` and report
+results. That command checks offline prompt contracts; it does not measure live
+model quality. Paid model evaluations still require an approved provider and
+spending scope. The hook grants no additional commit, push, merge, or service
+restart permissions; repository instructions and label gates still apply.
+
+Busy sessions defer a single check until the agent settles, without accumulating
+queued prompts. Aborting a run discards its deferred check. Stop/start state is
+saved on the active session branch and survives reloads or session resumption.
+Reloading or reopening a session starts a fresh 30-minute interval; there is no
+catch-up for time spent closed or asleep.
+
+This is a session hook, not a daemon: Pi must remain open. It runs only in TUI or
+RPC sessions at the repository root, not print/JSON sessions, other directories,
+or PR workers with `MERGE_GOD_API` set. Each open coordinator session has its own
+schedule; keep one open to avoid duplicate evaluations.
+
+### Completion evidence and recovered work
+
+A run stopping is not completion evidence. Agents must explicitly call
+`mg_complete`; a final assistant narrative is never converted into success.
+Before a PR is marked complete, both review and landing processing verify its
+merged state on GitHub.
+
+Uncommitted edits, unpublished commits, rejected pushes, and uncertain Git
+inspection results are preserved instead of reset or deleted. Recovery worktrees
+and their `recovery.json` manifests live under the source repository's
+`.merge-god/recovery/`. The run reports a recovery path rather than claiming that
+local-only changes were published. If moving the worktree fails, the original
+worktree is left intact and its location is reported.
+
+A later attempt can resume a preserved worktree when the PR branch and fetched
+head still match its recorded starting point. Changed upstream heads do not
+silently reuse an old worktree. Recovery does not automatically commit or push
+unfinished changes, and it does not bypass validation or merge gates.
+
+Issue implementations also run in isolated worktrees from a freshly fetched
+remote base branch. They do not checkout or pull over the source checkout's
+tracked or untracked work. An implementation is complete only after an explicit
+successful `mg_complete` and verification that its PR exists on GitHub. Open PRs
+receive `for-review`; `for-impl` is removed only after that handoff succeeds.
+The forge labels pre-PR implementation work as an issue, never as a merged PR.
 
 ### Phase 1: Database Preparation
 

@@ -97,9 +97,13 @@ be combined and tested without rewriting either source branch.
 
 - **`for-landing`** — the essentials to get the PR merged: resolve conflicts,
   respond to reviews, fix failing CI, then merge.
-- **`for-review`** — everything above, followed by a **second pass** that
-  reviews code for quality, security, performance, and best practices (SOLID,
-  DRY, etc.), committing targeted improvements.
+- **`for-review`** — deeper code and contract review before landing, with
+  evidence-backed inline feedback and bounded improvements that preserve the
+  owner's intent. Optional polish is not a blocker.
+
+Both modes publish [semantic gates and confidence-qualified findings](./review-contract/)
+before attempting a merge. Unresolved demonstrated blockers request changes and
+park the PR; they are not silently repaired and merged over an outstanding review.
 
 Aggregate merge-queue PRs still use these labels today. merge-god detects
 queue-like PRs during context gathering and records constituent PRs, merge
@@ -116,23 +120,30 @@ merge-god also writes one current-state label in the `merge:*` namespace:
 | `merge:processing` | merge-god is actively processing this PR. |
 | `merge:embarked` | The PR is part of a multi-PR merge group. |
 | `merge:blocked` | External input, credentials, permissions, or another blocker is needed. |
+| `merge:changes-requested` | Blocking review comments are published; parked until changes, re-review, and explicit unpark. |
 | `merge:failed` | Processing failed and needs investigation. |
 | `merge:complete` | Processing completed from merge-god's perspective. |
 
 The `for-*` labels are operator intent; `merge:*` labels are merge-god's output.
 Only one `merge:*` state label should be present at a time. Clear a terminal
-state label before asking merge-god to retry a PR.
+state label before asking merge-god to retry a PR. A changes-requested park does
+not expire on a timer or disappear after a push; outstanding formal change
+requests must also be resolved through review.
 
 ### Review gate cache comments
 
 merge-god may also maintain one PR comment headed `Merge God status`. When work
-is blocked, the comment starts with **Required action** and then lists the checks.
+is blocked, the comment starts with **Required action**, followed by the same five
+semantic gates, their confidence and evidence, and separate execution checks.
+It records the reviewed head, coverage, semantic verdict, and formal review state.
 Supporting run evidence is placed in a collapsed **Technical details** section.
 This comment is for reviewer scanning only.
 
 The comment is **not** a source of truth. Merge decisions must use the durable
-trajectory/database state and validation evidence. If the comment update fails,
-processing continues and the failure is logged.
+trajectory/database state and validation evidence. A routine cache-refresh failure
+is logged. Publishing blocking feedback and its summary is required before a
+changes-requested park is recorded; publication failures do not manufacture a
+successful park receipt. Old owned duplicate snapshots are marked superseded.
 
 ## Start a pull request
 

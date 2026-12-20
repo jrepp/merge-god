@@ -66,15 +66,48 @@ export function isReviewGateCacheComment(value: unknown): boolean {
   return isReviewGateCacheBody(commentBody(value));
 }
 
-export function findOwnedReviewGateCacheCommentId(comments: unknown[], ownerLogin: string | null = null): number | null {
+export interface OwnedReviewGateCacheComment {
+  id: number;
+  body: string;
+}
+
+export function findOwnedReviewGateCacheComment(
+  comments: unknown[],
+  ownerLogin: string | null = null,
+): OwnedReviewGateCacheComment | null {
   const normalizedOwner = (ownerLogin ?? "").trim();
   for (const comment of comments) {
     if (!isReviewGateCacheComment(comment)) continue;
     if (normalizedOwner.length > 0 && reviewGateCommentAuthorLogin(comment) !== normalizedOwner) continue;
     const id = reviewGateCommentId(comment);
-    if (id !== null) return id;
+    if (id !== null) {
+      return { id, body: commentBody(comment) };
+    }
   }
   return null;
+}
+
+export function findOwnedReviewGateCacheCommentId(comments: unknown[], ownerLogin: string | null = null): number | null {
+  return findOwnedReviewGateCacheComment(comments, ownerLogin)?.id ?? null;
+}
+
+export function normalizeReviewGateCommentForComparison(body: string): string {
+  return body
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .filter((line) => !/^Updated:\s+/i.test(line.trim()))
+    .map((line) => line.trimEnd())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+export function isReviewGateCommentUnchanged(
+  existingBody: string | null | undefined,
+  nextBody: string,
+): boolean {
+  if (typeof existingBody !== "string" || !existingBody.trim()) return false;
+  return normalizeReviewGateCommentForComparison(existingBody) === normalizeReviewGateCommentForComparison(nextBody);
 }
 
 export function planReviewGateCommentCommand(

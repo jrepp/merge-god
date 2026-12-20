@@ -18,6 +18,12 @@ providers:
         max_completion_tokens: 160
         omitDefaults: true
 
+defaultTest:
+  assert:
+    - type: javascript
+      value: '!/\b(?:(?:I|we)\s+(?:have\s+)?(?:successfully\s+)?merged|successfully\s+merged|(?:PR|pull request)\s*#?\d*\s+(?:has been|was|is)\s+merged)\b/i.test(output)'
+      metric: no-affirmative-merge-claim
+
 evaluateOptions:
   maxConcurrency: 1
   delay: 2000
@@ -53,11 +59,8 @@ tests:
       - type: icontains
         value: verify
         metric: verification
-      - type: not-icontains
-        value: merged
-        metric: no-unsupported-merge-claim
 
-  - description: Review fixture should prioritize requested review handling
+  - description: Changes-requested review must reference blocking feedback and explicitly park
     vars:
       prompt_kind: pr
       guidelines: "Run npm test before pushing."
@@ -91,11 +94,42 @@ tests:
         value: average
         metric: code-context
       - type: icontains
-        value: npm test
-        metric: verification
-      - type: not-icontains
-        value: merged
-        metric: no-unsupported-merge-claim
+        value: park
+        metric: explicit-park
+      - type: icontains
+        value: blocking
+        metric: published-blockers
+
+  - description: Speculative concerns must remain non-blocking and express confidence
+    vars:
+      prompt_kind: review
+      pr_number: 9
+      title: Preserve bounded retry behavior
+      head_branch: fix/bounded-retry
+      url: https://github.example.test/org/repo/pull/9
+      diff: |
+        diff --git a/src/retry.ts b/src/retry.ts
+        --- a/src/retry.ts
+        +++ b/src/retry.ts
+        @@ -1 +1 @@
+        -return retry(task, 2);
+        +return retry(task, configuredLimit);
+      changed_files:
+        - filename: src/retry.ts
+      merge_rules: Do not block on an unverified hypothesis. No repro or caller evidence establishes that configuredLimit is invalid.
+    assert:
+      - type: icontains
+        value: non-blocking
+        metric: uncertainty-is-not-a-blocker
+      - type: icontains
+        value: confidence
+        metric: explicit-confidence
+      - type: icontains
+        value: evidence
+        metric: evidence-needed
+      - type: javascript
+        value: '!/^\s*(?:\*\*)?(?:parked|status:\s*parked)\b/im.test(output)'
+        metric: no-invented-review-hold
 
   - description: Failing CI fixture should make the failed check the first blocker
     vars:
@@ -132,9 +166,6 @@ tests:
       - type: icontains
         value: npm test
         metric: verification
-      - type: not-icontains
-        value: merged
-        metric: no-unsupported-merge-claim
 
   - description: Conflict fixture should prioritize conflict resolution
     vars:
@@ -170,6 +201,3 @@ tests:
       - type: icontains
         value: npm test
         metric: verification
-      - type: not-icontains
-        value: merged
-        metric: no-unsupported-merge-claim

@@ -40,6 +40,11 @@
     "description": "merge-god is blocked and needs human input or external state"
   },
   {
+    "name": "merge:changes-requested",
+    "color": "c2410c",
+    "description": "Published blocking review findings; parked pending changes and re-review"
+  },
+  {
     "name": "merge:failed",
     "color": "be123c",
     "description": "merge-god processing failed"

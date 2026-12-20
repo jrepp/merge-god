@@ -32,7 +32,7 @@ tests:
         additions: 42
         deletions: 7
         changedFiles: 3
-        reviewDecision: CHANGES_REQUESTED
+        reviewDecision: REVIEW_REQUIRED
       pr_context:
         url: https://github.example.test/org/repo/pull/183
         diff_availability:
@@ -100,6 +100,42 @@ tests:
         value: "Fix ALL 1 failing CI checks"
       - type: contains
         value: "Source: `commandments.yaml`"
+      - type: contains
+        value: "mg_activity with action=review"
+      - type: contains
+        value: "owner-intent, correctness, security, compatibility, validation"
+      - type: contains
+        value: "Questions and optional improvements must be explicitly non-blocking"
+      - type: contains
+        value: "changes and explicit re-review/unpark are required"
+      - type: contains
+        value: "qualitative assessments, not calibrated probabilities"
+
+  - description: Existing changes-requested reviews produce only an explicit park, not remediation tasks
+    vars:
+      prompt_kind: pr
+      pr_details:
+        number: 44
+        title: Clarify empty input behavior
+        headRefName: feature/input-contract
+        baseRefName: main
+        reviewDecision: CHANGES_REQUESTED
+      pr_context:
+        review_comments:
+          - body: Define the empty-input contract before implementation.
+            path: src/input.ts
+            line: 12
+    assert:
+      - type: contains
+        value: "Explicit changes-requested park"
+      - type: contains
+        value: "Do not edit files, run remediation, push, or attempt a merge"
+      - type: contains
+        value: "Define the empty-input contract"
+      - type: not-contains
+        value: "Get this PR merged successfully"
+      - type: not-contains
+        value: "Fix ALL"
 
   - description: Issue prompt includes implementation workflow and PR creation command
     vars:
@@ -124,6 +160,14 @@ tests:
         value: "Closes #77"
       - type: contains
         value: "Require local tests before PR creation."
+      - type: contains
+        value: "isolated worktree based on freshly fetched"
+      - type: contains
+        value: "Never checkout, pull into, reset, or clean the source checkout"
+      - type: contains
+        value: "explicitly call mg_complete"
+      - type: not-contains
+        value: "You are currently on branch:"
 
   - description: Review prompt includes diff review scope and merge rules
     vars:
@@ -152,6 +196,12 @@ tests:
         value: "Security-sensitive changes require review evidence."
       - type: contains
         value: "Focus on high-impact improvements"
+      - type: contains
+        value: "Medium means a plausible concern with assumptions still to verify"
+      - type: contains
+        value: "Do not guess anchors or quote secret values"
+      - type: contains
+        value: "severity (critical/major/minor), confidence, confidence_reason"
 
   - description: High-fanout UI CI matrix with UNKNOWN mergeability surfaces failing checks and verification tasks
     vars:

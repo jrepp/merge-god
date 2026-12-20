@@ -17,6 +17,7 @@
  */
 
 import { spawnSync } from "node:child_process";
+import { createPullRequestReviewApi, type PullRequestReviewApi } from "../review-api";
 
 import { Octokit } from "@octokit/rest";
 import { throttling } from "@octokit/plugin-throttling";
@@ -299,6 +300,11 @@ export class GitHubForge implements Forge {
         },
       },
     });
+  }
+
+  getReviewApi(): PullRequestReviewApi {
+    return createPullRequestReviewApi(this.owner, this.repo, async (method, route, body) =>
+      (await this.octokit.request(`${method} ${route}`, body ?? {})).data);
   }
 
   /** @inheritdoc */

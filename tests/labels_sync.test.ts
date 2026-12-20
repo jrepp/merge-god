@@ -29,7 +29,7 @@ function contrastRatio(c1: [number, number, number], c2: [number, number, number
 describe("canonical WCAG label palette, sync, and auto_triage_limit", () => {
   test("every label in schemas/labels.json achieves >= 4.5:1 WCAG AA contrast in GitHub Light and Dark modes", () => {
     const labels = loadCanonicalLabels();
-    assert.equal(labels.length, 32);
+    assert.equal(labels.length, 33);
 
     for (const label of labels) {
       const bg = hexToRgb(label.color);
@@ -60,7 +60,7 @@ describe("canonical WCAG label palette, sync, and auto_triage_limit", () => {
     }
   });
 
-  test("syncLabelsAcrossFleet dry-run plans all 30 labels per configured repo", () => {
+  test("syncLabelsAcrossFleet dry-run plans the full catalog per configured repo", () => {
     const root = mkdtempSync(path.join(tmpdir(), "mg-lbl-sync-"));
     const repoDir = path.join(root, "repo-a");
     mkdirSync(repoDir, { recursive: true });
@@ -70,7 +70,7 @@ describe("canonical WCAG label palette, sync, and auto_triage_limit", () => {
       const report = syncLabelsAcrossFleet({ configPath: cfgPath, dryRun: true });
       assert.equal(report.dry_run, true);
       assert.equal(report.repos_total, 1);
-      assert.equal(report.total_synced, 32);
+      assert.equal(report.total_synced, 33);
       assert.equal(report.total_failed, 0);
 
       const cfg = parseOperatorConfig({ auto_triage_limit: 2, repos: [{ name: "org/a", path: repoDir, auto_triage_limit: 3 }] });

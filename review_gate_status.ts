@@ -7,6 +7,7 @@ import {
   ciStatusReviewGateExplanation,
   ciStatusReviewGateStatus,
   normalizeCiStatusCounts,
+  analyzeCiStatus,
 } from "./ci_status_model";
 import { hasActiveMergeConflicts, mergeConflictSummary } from "./conflict_model";
 import {
@@ -32,11 +33,37 @@ import {
   prContextConflicts,
   prContextMergeBlockers,
 } from "./pr_context_access_model";
-import { prDetailsHasMetadata, prDetailsReviewDecision } from "./pr_details_access_model";
+import { prDetailsHasMetadata, prDetailsReviewDecision, prDetailsStateText } from "./pr_details_access_model";
 import {
   remediationPolicyDecisionFromValue,
   remediationPolicySummary,
 } from "./remediation_policy_model";
+
+export function finalReviewGateStatuses(
+  details: Record<string, unknown>, initialContext: Record<string, unknown>, mergeRules: string,
+): ReviewGateStatus[] {
+  const merged = prDetailsStateText(details).toUpperCase() === "MERGED";
+  const mergeState = String(details["mergeStateStatus"] ?? "").toUpperCase();
+  const mergeable = String(details["mergeable"] ?? "").toUpperCase();
+  const checksAvailable = Array.isArray(details["statusCheckRollup"]);
+  const checks = checksAvailable ? (details["statusCheckRollup"] as unknown[]).filter((value): value is Record<string, unknown> => typeof value === "object" && value !== null) : [];
+  const gates = reviewGateStatusesFromContext(details, {
+    ci_status: analyzeCiStatus(checks), conflicts: { has_conflicts: !merged && (mergeState === "DIRTY" || mergeable === "CONFLICTING") },
+    merge_blockers: [], remediation_policy: initialContext["remediation_policy"],
+  }, mergeRules);
+  return [
+    ...gates.map((gate): ReviewGateStatus => {
+      if (gate.rule === "ci-status" && !checksAvailable) return { ...gate, status: "unknown", explanation: "Current-head checks were unavailable; the initial CI snapshot is not reused as a current verdict." };
+      if (merged && ["modeled-blockers", "merge-conflicts", "repo-merge-rules"].includes(gate.rule)) return { ...gate, status: "skipped", explanation: "PR is already merged. Initial landing blockers are historical, not instructions to rerun landing." };
+      if (!merged && gate.rule === "merge-conflicts" && !["MERGEABLE", "CONFLICTING", "TRUE", "FALSE"].includes(mergeable) && !["CLEAN", "DIRTY"].includes(mergeState)) return { ...gate, status: "unknown", explanation: "Current mergeability is unknown; no conflict result is inferred from the initial snapshot." };
+      return gate;
+    }),
+    ...(!merged && normalizeReviewDecision(prDetailsReviewDecision(details)) === "CHANGES_REQUESTED"
+      ? [{ rule: "changes-requested", status: "blocked", explanation: "Published GitHub review comments request changes. Address them and obtain re-review before explicit unpark." }]
+      : []),
+    { rule: "merge-outcome", status: merged ? "pass" : "pending", explanation: merged ? "GitHub confirms the PR is MERGED. This does not imply all post-merge checks passed." : "GitHub has not confirmed a merge." },
+  ];
+}
 
 function modeledBlockerStatus(blockers: unknown[]): ReviewGateStatusValue {
   return aggregateMergeBlockerStatus(blockers);

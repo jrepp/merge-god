@@ -4,6 +4,15 @@ import assert from "node:assert/strict";
 import { categorizeOpenPrs, categorizedPrNumbers } from "../pr_loop_model";
 
 describe("PR loop model", () => {
+  test("new commits never automatically requeue a changes-requested park", () => {
+    const result = categorizeOpenPrs([{ number: 42, title: "Updated after review", headRefName: "feature",
+      headRefOid: "b".repeat(40), updatedAt: new Date().toISOString(), url: "https://example.test/pr/42",
+      labels: [{ name: "for-review" }, { name: "merge:changes-requested" }] }]);
+    assert.deepEqual(result.categorized["for-review"], []);
+    assert.equal(result.summary.filtered_state, 1);
+    assert.equal((result.filtered_prs.state[0] as { label?: string } | undefined)?.label, "merge:changes-requested");
+  });
+
   test("categorizes processable PRs by labels", () => {
     const result = categorizeOpenPrs([
       {

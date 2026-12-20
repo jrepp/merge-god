@@ -22,12 +22,14 @@ export const PI_ACTIVITY_ACTIONS = [
   "propose",
   "create_child",
   "close_activity",
+  "review",
 ] as const;
 
 export const PI_TOOL_SURFACE = Object.values(PI_TOOL_NAMES);
 
 export const PI_AGENT_INSTRUCTION =
-  "You are the merge-god PR agent in an isolated worktree. " +
-  `Call ${PI_TOOL_NAMES.context} with view=work, perform the assigned work, and call ${PI_TOOL_NAMES.complete} exactly once. ` +
-  `Use ${PI_TOOL_NAMES.activity} only for durable lifecycle changes or meaningful observations. ` +
-  "Follow the policies and evidence requirements returned with the work item.";
+  "You are merge-god's agent in an isolated worktree. " +
+  `Call ${PI_TOOL_NAMES.context} view=work and follow its policies. ` +
+  `For PRs, publish a current-head inline/semantic review with ${PI_TOOL_NAMES.activity} action=review before merging. ` +
+  "Blocking reviews publish findings, then park and end the run: stop. " +
+  `Otherwise call ${PI_TOOL_NAMES.complete} exactly once. Use ${PI_TOOL_NAMES.follow_up} only for grounded remediation PRs.`;

@@ -5,6 +5,7 @@
  * GitHub comment body. They do not read GitHub state or update comments.
  */
 
+import { renderSemanticReviewSection, type SemanticReviewReceipt } from "./semantic_review";
 import { REVIEW_GATE_CACHE_MARKER } from "./review_gate_cache";
 import { collectEvidenceRefs, type ReviewGateEvidenceSummary } from "./evidence_ref_model";
 import {
@@ -54,12 +55,20 @@ export function renderReviewGateStatusComment(
   gates: ReviewGateStatus[],
   updatedAt = new Date().toISOString(),
   evidence: ReviewGateEvidenceSummary | null = null,
+  semanticReview: SemanticReviewReceipt | null = null,
 ): string {
   const rows = gates.length > 0
     ? gates
     : [{ rule: "review-gates", status: "unknown", explanation: "No gate status was provided." }];
   const normalizedRows = rows.map((gate) => normalizeReviewGateStatusRow(gate));
-  const requiredAction = practitionerGateCallToAction(normalizedRows);
+  const merged = normalizedRows.some((gate) => gate.rule === "merge-outcome" && gate.status === "pass");
+  const requiredAction = merged
+    ? "The PR is merged. Any unresolved findings or failing post-merge checks need follow-up, not another landing attempt."
+    : semanticReview?.parked || normalizedRows.some((gate) => gate.rule === "changes-requested" && gate.status === "blocked")
+      ? "Changes requested: address the published blocking findings, obtain re-review, then explicitly clear merge:changes-requested to resume."
+      : semanticReview?.report.verdict === "changes_requested"
+        ? "Blocking findings have been published. Changes and re-review are required; the explicit park transition is pending."
+        : practitionerGateCallToAction(normalizedRows);
   const evidenceRows = renderEvidenceSummaryRows(evidence);
   return [
     REVIEW_GATE_CACHE_MARKER,
@@ -68,6 +77,11 @@ export function renderReviewGateStatusComment(
     `**Required action:** ${requiredAction}`,
     "",
     `Updated: ${sanitizeMarkdownTableCell(updatedAt, 40)}`,
+    "",
+    ...(merged && semanticReview?.parked ? ["**Outstanding review:** blocking findings were published before this merge; no review approval is implied. Handle outstanding findings as follow-up.", ""] : []),
+    ...renderSemanticReviewSection(semanticReview?.report ?? null, semanticReview ? { ...semanticReview, parked: !merged && semanticReview.parked } : undefined),
+    "",
+    "### Execution checks",
     "",
     "| Check | Result | Details |",
     "| --- | --- | --- |",
@@ -87,8 +101,9 @@ export function renderPublishedReviewGateStatusComment(
   gates: ReviewGateStatus[],
   updatedAt = new Date().toISOString(),
   evidence: ReviewGateEvidenceSummary | null = null,
+  semanticReview: SemanticReviewReceipt | null = null,
 ): string {
-  const rendered = renderReviewGateStatusComment(gates, updatedAt, evidence);
+  const rendered = renderReviewGateStatusComment(gates, updatedAt, evidence, semanticReview);
   const lines = rendered
     .split("\n")
     .filter((line) => !line.startsWith("| Evidence refs |"));

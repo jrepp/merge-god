@@ -4,9 +4,11 @@ import { formatAge, formatClock, formatElapsed } from "../lib/format";
 import { OrnateFrame } from "./SacredSigil";
 import { StatusMark } from "./StatusBadge";
 import { LabelPill } from "./LabelPill";
+import { DeliveryBoard } from "./DeliveryBoard";
 
 interface AgentActivityViewProps {
   repos: RepoSnapshot[];
+  live?: boolean;
   selectedRepoName: string | null;
   nowMs: number;
   onSelectRepo: (name: string) => void;
@@ -15,6 +17,7 @@ interface AgentActivityViewProps {
 
 export function AgentActivityView({
   repos,
+  live = true,
   selectedRepoName,
   nowMs,
   onSelectRepo,
@@ -99,6 +102,8 @@ export function AgentActivityView({
         })}
       </div>
 
+      <DeliveryBoard repos={[activeRepo]} nowMs={nowMs} live={live} onInspect={() => document.getElementById("agent-runtime")?.scrollIntoView()} />
+      <div id="agent-runtime" />
       {/* Provider & Model Runtime + Active Session */}
       <OrnateFrame
         title={
@@ -267,7 +272,7 @@ export function AgentActivityView({
       {/* Summary metrics */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <MetricBox label="Runs" value={String(total)} />
-        <MetricBox label="Succeeded" value={String(successes)} accent="text-[var(--color-primary-bright)]" />
+        <MetricBox label="Reported passes · not merges" value={String(successes)} accent="text-[var(--color-primary-bright)]" />
         <MetricBox label="Failed" value={String(failures)} accent="text-[var(--color-red)]" />
         <MetricBox label="Average duration" value={avgDuration !== null ? `${avgDuration}s` : "—"} />
       </div>
@@ -301,7 +306,7 @@ export function AgentActivityView({
                   <div className="mt-2 flex flex-wrap gap-3 font-mono text-xs text-[var(--color-text-subtle)]">
                     <span>signals: {obs.signal_refs.length}</span>
                     <span>sources: {obs.grounding_refs.length}</span>
-                    {obs.confidence !== null && <span>confidence: {Math.round(obs.confidence * 100)}%</span>}
+                    {obs.confidence !== null && <span>self-reported confidence: {obs.confidence} (uncalibrated)</span>}
                   </div>
                 </li>
               ))}
@@ -331,7 +336,7 @@ export function AgentActivityView({
                     >
                       <div className="flex flex-wrap items-center gap-2">
                         <span className={inv.success === true ? "text-[var(--color-green)]" : inv.success === false ? "text-[var(--color-red)]" : "text-[var(--color-text-muted)]"}>
-                          {inv.success === true ? "Passed" : inv.success === false ? "Failed" : "Pending"}
+                          {inv.success === true ? "Run reported pass" : inv.success === false ? "Failed" : "Pending"}
                         </span>
                         <span className="font-mono font-semibold text-[var(--color-text)]">
                           PR #{inv.pr_number ?? "N/A"}

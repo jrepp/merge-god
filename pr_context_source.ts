@@ -80,7 +80,7 @@ export class GhCliPullRequestContextSource implements PullRequestContextSource {
       "view",
       String(prNumber),
       "--json",
-      "number,title,body,state,headRefName,baseRefName,isDraft,mergeable,mergeStateStatus," +
+      "number,title,body,state,headRefName,headRefOid,baseRefName,baseRefOid,isDraft,mergeable,mergeStateStatus," +
         "author,createdAt,updatedAt,closedAt,mergedAt,labels,assignees," +
         "additions,deletions,changedFiles,commits,reviews,reviewDecision,statusCheckRollup",
     ]);

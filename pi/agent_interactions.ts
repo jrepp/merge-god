@@ -77,6 +77,7 @@ const ACTIVITY_ROUTES: Record<string, string> = {
   propose: "/trajectory/propose-next",
   create_child: "/trajectory/child-activity",
   close_activity: "/trajectory/close-activity",
+  review: "/review",
 };
 
 function recordParams(value: unknown): Record<string, unknown> {
@@ -176,6 +177,13 @@ export function interpretAgentInteraction(
         ok: false,
         action: plan.action,
       });
+    }
+    if (ok && plan.action === "review") {
+      const parked = data?.review?.parked === true;
+      return textResult(parked
+        ? "Blocking review comments and semantic gates published. PR PARKED as merge:changes-requested. Run completion is already recorded: stop now; do not merge, keep editing, or call mg_complete again."
+        : "Semantic and inline review published on the recorded PR head. Recheck CI, independent approvals, and repository rules before any merge; pushed changes require a fresh review.",
+      { ok, status, action: plan.action, data });
     }
     return textResult(
       ok

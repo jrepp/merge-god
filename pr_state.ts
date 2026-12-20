@@ -10,6 +10,7 @@ export type PrProcessingState =
   | "processing"
   | "embarked"
   | "blocked"
+  | "changes_requested"
   | "failed"
   | "failed:compliance"
   | "failed:security"
@@ -42,6 +43,11 @@ export const PR_STATE_LABELS: Record<PrProcessingState, PrStateLabelDefinition> 
     color: "C2410C",
     description: "merge-god is blocked and needs human input or external state",
   },
+  changes_requested: {
+    name: "merge:changes-requested",
+    color: "C2410C",
+    description: "Published blocking review findings; parked pending changes and re-review",
+  },
   failed: {
     name: "merge:failed",
     color: "BE123C",
@@ -68,6 +74,7 @@ export const ACTIVE_PR_PROCESSING_STATES: PrProcessingState[] = [
   "processing",
   "embarked",
   "blocked",
+  "changes_requested",
   "failed",
   "failed:compliance",
   "failed:security",
@@ -92,6 +99,8 @@ export function isPrStateLabel(value: unknown): boolean {
 }
 
 export function activePrStateLabel(labels: unknown[]): string | null {
+  const parked = PR_STATE_LABELS.changes_requested.name;
+  if (labels.some((label) => normalizedLabel(label) === parked)) return parked;
   const activeLabels = prStateLabelNames(ACTIVE_PR_PROCESSING_STATES);
   for (const labelRaw of labels) {
     const label = normalizedLabel(labelRaw);
@@ -137,15 +146,34 @@ export function isComplianceFailureText(text: string): boolean {
   );
 }
 
+export function isProviderAuthFailureText(text: string): boolean {
+  return /\b(401|provider http 401|provider http 403|unauthorized|credential helper|cred-helper|invalid api key|api key auth failed|failed to resolve api key|missing api key|no api key|provider authentication failed|authentication failed for provider|auth failed for provider|token expired|re-authenticate|possible expired session)\b/i.test(
+    text,
+  );
+}
+
+export function isProviderUnreachableFailureText(text: string): boolean {
+  return /\b(econnrefused|enotfound|econnreset|etimedout|502 bad gateway|503 service unavailable|504 gateway timeout|provider http 50[0234]|provider auto-retry exhausted|model provider unreachable|provider unreachable)\b/i.test(
+    text,
+  );
+}
+
+export function isSystemicProviderErrorText(text: string): boolean {
+  return isProviderAuthFailureText(text) || isProviderUnreachableFailureText(text);
+}
+
 export interface PrAgentStateDecisionLike {
   success?: boolean;
-  failure_state?: "blocked" | "failed" | "failed:compliance" | "failed:security" | null;
+  failure_state?: "blocked" | "changes_requested" | "failed" | "failed:compliance" | "failed:security" | null;
+  retry_exhausted?: boolean;
 }
 
 export function prStateFromAgentDecision(decision: PrAgentStateDecisionLike): PrProcessingState {
   if (decision.success) return "complete";
   if (decision.failure_state === "failed:security") return "failed:security";
   if (decision.failure_state === "failed:compliance") return "failed:compliance";
+  if (decision.failure_state === "changes_requested") return "changes_requested";
   if (decision.failure_state === "blocked") return "blocked";
+  if (decision.retry_exhausted) return "failed";
   return "ready";
 }

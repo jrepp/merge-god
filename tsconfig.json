@@ -23,6 +23,7 @@
     "merge_god/**/*.ts",
     "agents/**/*.ts",
     "pi/agent_interactions.ts",
+    "pi/coordinator.ts",
     "pi/tool_contract.ts",
     "tests/**/*.ts",
     "packages/github-sync/src/**/*.ts",

@@ -14,9 +14,19 @@ results back.
 | Tool | Description |
 | --- | --- |
 | `mg_context` | Read `work`, compact `trajectory`, full `trajectory_full`, `tooling`, or `health` state. Call `view=work` first. |
-| `mg_activity` | Observe progress, record lifecycle events, or create and close child activities. |
+| `mg_activity` | Observe progress, manage child activities, or publish a structured semantic/inline review with `action=review`. |
 | `mg_follow_up` | Open a grounded, evidence-backed remediation PR. |
 | `mg_complete` | Report completion (`success`/`failure`, summary, commits, merged) back to merge-god. |
+
+## Semantic review publication
+
+See [the review contract](https://jrepp.github.io/merge-god/docs/review-contract/) for `mg_activity action=review`,
+confidence-qualified inline findings, semantic gates, merge-readiness checks,
+and the explicit changes-requested park/re-review/unpark workflow.
+
+`review_contract.ts` is the packaged JSON-schema projection of the runtime
+contract in `semantic_review.ts`; a contract test prevents drift so the standalone
+Pi package does not depend on application modules outside its package.
 
 ## How it connects
 

@@ -23,6 +23,7 @@ import {
   resolveRemediationPolicy,
   type RemediationPolicyDecision,
 } from "./remediation_policy_model";
+import { isSystemicProviderErrorText } from "./pr_state";
 import type {
   ActivityRecord,
   ActivityClaim,
@@ -3627,25 +3628,28 @@ export class AppStore {
     windowSeconds = 6 * 3600,
   ): { consecutive_failures: number; last_failed_at: string | null; last_error: string | null } {
     const cutoffIso = new Date(Date.now() - Math.max(60, windowSeconds) * 1000).toISOString();
+    const shortRepo = repoName.includes("/") ? repoName.split("/").pop()! : repoName;
     const rows = this.db.prepare(`
       SELECT success, error_message, completed_at
       FROM processing_history
-      WHERE repo_name = ?
+      WHERE (repo_name = ? OR repo_name = ? OR repo_name LIKE ?)
         AND pr_number = ?
         AND completed_at IS NOT NULL
         AND completed_at >= ?
       ORDER BY id DESC
       LIMIT 25
-    `).all(repoName, prNumber, cutoffIso) as Record<string, unknown>[];
+    `).all(repoName, shortRepo, `%/${shortRepo}`, prNumber, cutoffIso) as Record<string, unknown>[];
 
     let consecutive = 0;
     let lastFailedAt: string | null = null;
     let lastError: string | null = null;
     for (const row of rows) {
       if (Boolean(row["success"])) break;
+      const err = strOrNull(row["error_message"]);
+      if (err && isSystemicProviderErrorText(err)) continue;
       consecutive += 1;
       if (!lastFailedAt) lastFailedAt = strOrNull(row["completed_at"]);
-      if (!lastError) lastError = strOrNull(row["error_message"]);
+      if (!lastError) lastError = err;
     }
     return { consecutive_failures: consecutive, last_failed_at: lastFailedAt, last_error: lastError };
   }
@@ -3664,9 +3668,11 @@ export class AppStore {
     const updatedAt = nowIso();
     return this.runWriteTx((db) => {
       const existing = db.prepare(
-        "SELECT attempt_number FROM work_checkpoints WHERE repo_name = ? AND pr_number = ?",
-      ).get(input.repo_name, input.pr_number) as { attempt_number?: number } | undefined;
-      const attempt = (existing?.attempt_number ?? 0) + 1;
+        "SELECT attempt_number, head_sha FROM work_checkpoints WHERE repo_name = ? AND pr_number = ?",
+      ).get(input.repo_name, input.pr_number) as { attempt_number?: number; head_sha?: string | null } | undefined;
+      const nextHead = input.head_sha ?? null;
+      const sameHead = existing !== undefined && (existing.head_sha ?? null) === nextHead;
+      const attempt = sameHead ? (existing.attempt_number ?? 0) + 1 : 1;
       db.prepare(`
         INSERT INTO work_checkpoints (
           repo_name, pr_number, mode, attempt_number, head_sha, provider, model,
@@ -3716,9 +3722,15 @@ export class AppStore {
   }
 
   getLatestWorkCheckpoint(repoName: string, prNumber: number): WorkCheckpointRecord | null {
-    const row = this.db.prepare(
+    const shortRepo = repoName.includes("/") ? repoName.split("/").pop()! : repoName;
+    const row = (this.db.prepare(
       "SELECT * FROM work_checkpoints WHERE repo_name = ? AND pr_number = ?",
-    ).get(repoName, prNumber) as Record<string, unknown> | undefined;
+    ).get(repoName, prNumber) ??
+      (shortRepo !== repoName
+        ? this.db.prepare(
+            "SELECT * FROM work_checkpoints WHERE repo_name = ? AND pr_number = ?",
+          ).get(shortRepo, prNumber)
+        : undefined)) as Record<string, unknown> | undefined;
     if (!row) return null;
     return {
       id: Number(row["id"]),
@@ -3737,8 +3749,10 @@ export class AppStore {
   }
 
   clearWorkCheckpoint(repoName: string, prNumber: number): void {
+    const shortRepo = repoName.includes("/") ? repoName.split("/").pop()! : repoName;
     this.runWriteTx((db) => {
-      db.prepare("DELETE FROM work_checkpoints WHERE repo_name = ? AND pr_number = ?").run(repoName, prNumber);
+      db.prepare("DELETE FROM work_checkpoints WHERE (repo_name = ? OR repo_name = ?) AND pr_number = ?")
+        .run(repoName, shortRepo, prNumber);
     }, { label: "clearWorkCheckpoint" });
   }
 

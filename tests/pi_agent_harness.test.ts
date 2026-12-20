@@ -188,6 +188,80 @@ function assertFaultOutcome(run: PiHarnessRun, expected: FaultExpectation): void
 }
 
 describe("Pi agent fault harness", () => {
+  test("does not manufacture success from a final assistant narrative without mg_complete", async () => {
+    const harness = new PiAgentHarness();
+    try {
+      const run = await harness.run("agent_narrative_without_completion");
+      assert.equal(run.result.returncode, 0, run.result.stderr);
+      assert.equal(run.result.result, null);
+      assert.ok(run.state.events.some((event) =>
+        event.event_type === "pi.agent.completed" && event.payload["status"] === "incomplete"));
+    } finally {
+      harness.close();
+    }
+  });
+
+  test("requests one agent_before_settle continuation when prose stops without mg_complete, and records provider HTTP 401 on settle", async () => {
+    const harness = new PiAgentHarness();
+    try {
+      const recovered = await harness.run("agent_settle_reminder_completes");
+      assert.equal(recovered.result.returncode, 0, recovered.result.stderr);
+      assert.equal(recovered.result.result?.["status"], "success");
+      assert.equal(recovered.result.result?.["summary"], "completed after agent_before_settle reminder");
+      assert.ok(recovered.state.events.some((event) =>
+        event.event_type === "pi.agent.completed" &&
+        event.payload["status"] === "completed" &&
+        event.payload["completion_reminder_sent"] === true));
+
+      const authFail = await harness.run("agent_provider_http_401");
+      assert.equal(authFail.result.result, null);
+      assert.match(authFail.result.stderr, /pi runtime error: provider HTTP 401/);
+    } finally {
+      harness.close();
+    }
+  });
+
+  test("watchdog reissues a stalled task in the same worktree and allows it to complete", async () => {
+    const harness = new PiAgentHarness();
+    try {
+      const run = await harness.run("agent_stall_then_success", {
+        timeout_ms: 45_000, stall_timeout_seconds: 5, max_restarts: 1,
+      });
+      assert.equal(run.result.returncode, 0, run.result.stderr);
+      assert.equal(run.result.result?.["status"], "success");
+      assert.match(run.result.stderr, /restarting \(1\/1\)/);
+      assert.equal(run.progress.filter((event) => event.action === "watchdog_restart").length, 1);
+      const attempts = run.result.stdout.split("\n")
+        .filter((line) => line.startsWith('{"scenario":'))
+        .map((line) => JSON.parse(line) as { attempt: number; cwd: string; instruction: string });
+      assert.deepEqual(attempts.map((item) => item.attempt), [1, 2]);
+      assert.equal(attempts[0]?.cwd, attempts[1]?.cwd);
+      assert.ok(attempts[0]?.instruction);
+      assert.equal(attempts[0]?.instruction, attempts[1]?.instruction);
+      assert.equal(run.git_events.filter((event) => event === "git.worktree.created").length, 1);
+      assert.equal(run.git_events.filter((event) => event === "git.worktree.removed").length, 1);
+    } finally {
+      harness.close();
+    }
+  });
+
+  test("watchdog stops after the configured restart cap rather than looping forever", async () => {
+    const harness = new PiAgentHarness();
+    try {
+      const run = await harness.run("agent_stall_before_session", {
+        timeout_ms: 45_000, stall_timeout_seconds: 5, max_restarts: 1,
+      });
+      assert.equal(run.result.result, null);
+      assert.notEqual(run.result.returncode, 0);
+      assert.match(run.result.stderr, /max restarts reached/);
+      assert.doesNotMatch(run.result.stderr, /process timed out/);
+      assert.equal(run.progress.filter((event) => event.action === "watchdog_restart").length, 1);
+      assert.equal(run.result.stdout.split("\n").filter((line) => line.startsWith('{"scenario":')).length, 2);
+    } finally {
+      harness.close();
+    }
+  });
+
   test("runs agent, tool, and coordination failures through one scenario framework", async (t) => {
     const harness = new PiAgentHarness();
     try {
