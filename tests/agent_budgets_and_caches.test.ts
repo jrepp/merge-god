@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
@@ -10,6 +10,7 @@ import {
   DEFAULT_PI_MAX_RESTARTS,
   DEFAULT_PI_STALL_SECONDS,
   resolveAgentBudget,
+  resolveDefaultSharedCacheRoot,
 } from "../coordination";
 import { parseOperatorConfig } from "../schemas/config";
 
@@ -26,6 +27,34 @@ describe("per-PR agent budgets, stall watchdog, and shared build caches", () => 
       assert.equal(existsSync(env["CARGO_TARGET_DIR"]!), true);
     } finally {
       rmSync(cacheRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("resolveDefaultSharedCacheRoot avoids ephemeral tmpdir and reuses writable host GOMODCACHE", () => {
+    assert.equal(
+      resolveDefaultSharedCacheRoot({}, "darwin", "/Users/alice"),
+      "/Users/alice/Library/Caches/merge-god/build-cache",
+    );
+    assert.equal(
+      resolveDefaultSharedCacheRoot({}, "linux", "/home/alice"),
+      "/home/alice/.cache/merge-god/build-cache",
+    );
+    assert.equal(
+      resolveDefaultSharedCacheRoot({ XDG_CACHE_HOME: "/xdg/cache" }, "linux", "/home/alice"),
+      "/xdg/cache/merge-god/build-cache",
+    );
+
+    const fakeHome = mkdtempSync(path.join(tmpdir(), "mg-home-cache-"));
+    try {
+      const hostGoMod = path.join(fakeHome, "go", "pkg", "mod");
+      mkdirSync(hostGoMod, { recursive: true });
+      const env = buildSharedCacheEnv({}, undefined, fakeHome);
+      assert.equal(env["GOMODCACHE"], hostGoMod);
+      assert.ok(!env["GOCACHE"]!.startsWith(path.join(tmpdir(), "merge-god-build-cache")));
+      assert.equal(existsSync(env["GOCACHE"]!), true);
+      assert.equal(existsSync(env["CARGO_TARGET_DIR"]!), true);
+    } finally {
+      rmSync(fakeHome, { recursive: true, force: true });
     }
   });
 

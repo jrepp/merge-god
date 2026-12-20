@@ -304,6 +304,8 @@ export function prDetailsHeadSha(value: unknown, fallback = ""): string {
     "currentSha",
     "head_sha",
     "headSha",
+    "headRefOid",
+    "head_ref_oid",
     "head_oid",
     "headOid",
   ]);

@@ -22,7 +22,7 @@ import { ExecutionPolicy } from "./execution_policy";
 import { randomBytes } from "node:crypto";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, mkdirSync, readFileSync, statSync, symlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1582,18 +1582,65 @@ export const DEFAULT_PI_STALL_SECONDS = 300;
 export const DEFAULT_PI_MAX_RESTARTS = 1;
 
 /**
+ * Resolve a persistent user cache root outside `os.tmpdir()` so OS temp cleaners
+ * (such as macOS `dirhelper` on `/var/folders/.../T` after 72h) never partially
+ * prune extracted Go module trees or Cargo incremental build directories.
+ */
+export function resolveDefaultSharedCacheRoot(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  home: string = homedir(),
+): string {
+  const explicit = baseEnv["MERGE_GOD_CACHE_DIR"]?.trim();
+  if (explicit) return explicit;
+  const xdg = baseEnv["XDG_CACHE_HOME"]?.trim();
+  if (xdg) return path.join(xdg, "merge-god", "build-cache");
+  if (platform === "darwin" && home) {
+    return path.join(home, "Library", "Caches", "merge-god", "build-cache");
+  }
+  if (home) {
+    return path.join(home, ".cache", "merge-god", "build-cache");
+  }
+  return path.join(tmpdir(), "merge-god-build-cache");
+}
+
+function existingWritableHostGoModCache(baseEnv: NodeJS.ProcessEnv, home: string): string | null {
+  const gopath = baseEnv["GOPATH"]?.trim();
+  const candidate = gopath ? path.join(gopath, "pkg", "mod") : (home ? path.join(home, "go", "pkg", "mod") : "");
+  if (!candidate) return null;
+  try {
+    if (!statSync(candidate).isDirectory()) return null;
+    accessSync(candidate, fsConstants.W_OK);
+    return candidate;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Build shared Go/Rust/linter cache environment variables for isolated worktree
  * runs so every detached worktree avoids cold-compiling from scratch.
  */
 export function buildSharedCacheEnv(
   baseEnv: NodeJS.ProcessEnv = process.env,
-  cacheRoot = baseEnv["MERGE_GOD_CACHE_DIR"]?.trim() || path.join(tmpdir(), "merge-god-build-cache"),
+  cacheRoot?: string,
+  home: string = homedir(),
 ): Record<string, string> {
+  const explicitRoot = cacheRoot?.trim() || baseEnv["MERGE_GOD_CACHE_DIR"]?.trim() || "";
+  let effectiveRoot = explicitRoot || resolveDefaultSharedCacheRoot(baseEnv, process.platform, home);
+  if (!explicitRoot) {
+    try {
+      mkdirSync(effectiveRoot, { recursive: true });
+    } catch {
+      effectiveRoot = path.join(tmpdir(), "merge-god-build-cache");
+    }
+  }
+  const hostGoMod = explicitRoot ? null : existingWritableHostGoModCache(baseEnv, home);
   const entries: ReadonlyArray<readonly [string, string]> = [
-    ["GOCACHE", path.join(cacheRoot, "go-build")],
-    ["GOMODCACHE", path.join(cacheRoot, "go-mod")],
-    ["GOLANGCI_LINT_CACHE", path.join(cacheRoot, "golangci-lint")],
-    ["CARGO_TARGET_DIR", path.join(cacheRoot, "cargo-target")],
+    ["GOCACHE", path.join(effectiveRoot, "go-build")],
+    ["GOMODCACHE", hostGoMod ?? path.join(effectiveRoot, "go-mod")],
+    ["GOLANGCI_LINT_CACHE", path.join(effectiveRoot, "golangci-lint")],
+    ["CARGO_TARGET_DIR", path.join(effectiveRoot, "cargo-target")],
   ];
   const resolved: Record<string, string> = {};
   for (const [key, fallbackDir] of entries) {
