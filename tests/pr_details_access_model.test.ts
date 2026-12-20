@@ -310,6 +310,8 @@ describe("PR details access model", () => {
     assert.equal(prDetailsAuthorLogin({}, "unknown-user"), "unknown-user");
 
     assert.equal(prDetailsHeadSha({ currentSha: "sha-current" }), "sha-current");
+    assert.equal(prDetailsHeadSha({ headRefOid: "474394bc23a3ec455a864ec866d9190b5aec8563" }), "474394bc23a3ec455a864ec866d9190b5aec8563");
+    assert.equal(prDetailsHeadSha({ head_ref_oid: "oid-ref-snake" }), "oid-ref-snake");
     assert.equal(prDetailsHeadSha({ head_oid: "oid-head" }), "oid-head");
     assert.equal(prDetailsHeadSha({ head: { oid: "nested-head" } }), "nested-head");
     assert.equal(prDetailsHeadSha({ headCommit: { id: "commit-id" } }), "commit-id");
