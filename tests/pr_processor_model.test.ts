@@ -653,10 +653,10 @@ describe("PR processor model", () => {
 
     const input = {
       pr_number: 32,
-      title: "chore: upgrade OverTruss",
-      head_branch: "chore/overtruss-upgrade",
+      title: "chore: upgrade governance checks",
+      head_branch: "chore/upgrade-checks",
       base_branch: "main",
-      url: "https://github.ibm.com/HashiCorp/meridian-latchkey/pull/32",
+      url: "https://github.example.test/org/service-repo/pull/32",
       mode: "for-review",
     };
     const rawDecision = classifyPrAgentResult(
@@ -703,7 +703,7 @@ describe("PR processor model", () => {
     const store = new AppStore(path.join(dir, "state.db"));
     try {
       const c1 = store.saveWorkCheckpoint({
-        repo_name: "hashicorp/meridian-latchkey",
+        repo_name: "org/service-repo",
         pr_number: 32,
         mode: "for-review",
         head_sha: "aaaa111",
@@ -713,7 +713,7 @@ describe("PR processor model", () => {
       assert.match(formatResumeCheckpointSection(c1), /Prior Attempt #1/);
 
       const c2 = store.saveWorkCheckpoint({
-        repo_name: "hashicorp/meridian-latchkey",
+        repo_name: "org/service-repo",
         pr_number: 32,
         mode: "for-review",
         head_sha: "aaaa111",
@@ -723,7 +723,7 @@ describe("PR processor model", () => {
 
       // New commit SHA resets attempt_number back to 1
       const cNewSha = store.saveWorkCheckpoint({
-        repo_name: "hashicorp/meridian-latchkey",
+        repo_name: "org/service-repo",
         pr_number: 32,
         mode: "for-review",
         head_sha: "bbbb222",
@@ -732,20 +732,20 @@ describe("PR processor model", () => {
       assert.equal(cNewSha.attempt_number, 1);
 
       // Consecutive failures match both owner/repo and short repo name, and ignore systemic provider auth errors
-      const id1 = store.recordProcessingStart("hashicorp/meridian-latchkey", 32, "for-review");
+      const id1 = store.recordProcessingStart("org/service-repo", 32, "for-review");
       store.recordProcessingComplete(id1, false, "unit tests failed");
-      const id2 = store.recordProcessingStart("hashicorp/meridian-latchkey", 32, "for-review");
+      const id2 = store.recordProcessingStart("org/service-repo", 32, "for-review");
       store.recordProcessingComplete(
         id2,
         false,
         'pi runtime error: API key auth failed for provider rhaiis: Failed to resolve API key for provider "rhaiis"',
       );
-      const id3 = store.recordProcessingStart("hashicorp/meridian-latchkey", 32, "for-review");
+      const id3 = store.recordProcessingStart("org/service-repo", 32, "for-review");
       store.recordProcessingComplete(id3, false, "ci checks still failing");
 
-      const streakByShort = store.getConsecutivePrFailures("meridian-latchkey", 32);
+      const streakByShort = store.getConsecutivePrFailures("service-repo", 32);
       assert.equal(streakByShort.consecutive_failures, 2);
-      const streakBySlug = store.getConsecutivePrFailures("hashicorp/meridian-latchkey", 32);
+      const streakBySlug = store.getConsecutivePrFailures("org/service-repo", 32);
       assert.equal(streakBySlug.consecutive_failures, 2);
     } finally {
       store.close();
