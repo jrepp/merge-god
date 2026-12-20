@@ -12,6 +12,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { updatePiStreamErrorState } from "./pr_processor_model";
 import { ExecutionPolicy } from "./execution_policy";
 import { randomBytes } from "node:crypto";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
@@ -188,6 +189,7 @@ export interface PiAgentProgress {
   output_tokens?: number;
   total_tokens?: number;
   cost_usd?: number;
+  error?: string;
 }
 
 export interface PiStartupEvent {
@@ -401,20 +403,27 @@ export function piAgentProgressFromRuntimeEvent(value: unknown): PiAgentProgress
     const msg = typeof event["message"] === "object" && event["message"] !== null
       ? (event["message"] as Record<string, unknown>)
       : {};
+    const stopReason = typeof msg["stopReason"] === "string" ? msg["stopReason"].trim() : "";
+    const errorMessage = typeof msg["errorMessage"] === "string" ? msg["errorMessage"].trim() : "";
+    const turnError = stopReason === "error" || errorMessage.length > 0
+      ? (errorMessage || "assistant turn ended with stopReason=error")
+      : undefined;
     const usage = typeof msg["usage"] === "object" && msg["usage"] !== null
       ? (msg["usage"] as Record<string, unknown>)
       : typeof event["usage"] === "object" && event["usage"] !== null
         ? (event["usage"] as Record<string, unknown>)
         : null;
-    if (!usage) return null;
-    const input = nonNegativeNumber(usage["input"] ?? usage["input_tokens"]);
-    const output = nonNegativeNumber(usage["output"] ?? usage["output_tokens"]);
-    const total = nonNegativeNumber(usage["totalTokens"] ?? usage["total_tokens"])
-      ?? (input !== null || output !== null ? (input ?? 0) + (output ?? 0) : null);
-    const costObj = typeof usage["cost"] === "object" && usage["cost"] !== null
+    if (!usage && !turnError) return null;
+    const input = usage ? nonNegativeNumber(usage["input"] ?? usage["input_tokens"]) : null;
+    const output = usage ? nonNegativeNumber(usage["output"] ?? usage["output_tokens"]) : null;
+    const total = usage
+      ? (nonNegativeNumber(usage["totalTokens"] ?? usage["total_tokens"])
+        ?? (input !== null || output !== null ? (input ?? 0) + (output ?? 0) : null))
+      : null;
+    const costObj = usage && typeof usage["cost"] === "object" && usage["cost"] !== null
       ? (usage["cost"] as Record<string, unknown>)
       : null;
-    const costUsd = nonNegativeNumber(costObj?.["total"] ?? usage["cost_usd"]);
+    const costUsd = usage ? nonNegativeNumber(costObj?.["total"] ?? usage["cost_usd"]) : null;
     const model = typeof msg["model"] === "string" ? msg["model"] : undefined;
     const provider = typeof msg["provider"] === "string" ? msg["provider"] : undefined;
     return {
@@ -425,6 +434,7 @@ export function piAgentProgressFromRuntimeEvent(value: unknown): PiAgentProgress
       ...(output !== null ? { output_tokens: output } : {}),
       ...(total !== null ? { total_tokens: total } : {}),
       ...(costUsd !== null ? { cost_usd: costUsd } : {}),
+      ...(turnError ? { error: turnError } : {}),
     };
   }
   if (event["type"] === "tool_execution_start" && typeof event["toolName"] === "string") {
@@ -1720,6 +1730,7 @@ export async function runPiAgent(
     let toolBudgetExceeded = false;
     let timedOut = false;
     let restarts = 0;
+    let unrecoveredPiError: string | null = null;
     let exit: { code: number; error?: unknown } = { code: -1 };
     const overallDeadline = Date.now() + timeout * 1000;
 
@@ -1730,6 +1741,7 @@ export async function runPiAgent(
         break;
       }
 
+      unrecoveredPiError = null;
       const proc = spawn("pi", injection.cli_args, {
         cwd: worktree.path,
         env,
@@ -1743,6 +1755,41 @@ export async function runPiAgent(
       let completionTimer: NodeJS.Timeout | null = null;
       let forceKillTimer: NodeJS.Timeout | null = null;
 
+      const consumeJsonLine = (line: string): void => {
+        if (!line) return;
+        try {
+          const parsed = JSON.parse(line);
+          unrecoveredPiError = updatePiStreamErrorState(unrecoveredPiError, parsed);
+          const progress = piAgentProgressFromRuntimeEvent(parsed);
+          if (progress) {
+            if (progressObserver) progressObserver(progress);
+            if (progress.action === "tool_started") {
+              const toolName = typeof progress.tool === "string" ? progress.tool : "";
+              const isCoordinationTool =
+                toolName === PI_TOOL_NAMES.complete ||
+                toolName === PI_TOOL_NAMES.activity ||
+                toolName === PI_TOOL_NAMES.context;
+              if (!isCoordinationTool) {
+                toolCallsStarted += 1;
+              }
+              if (
+                maxToolCalls !== null &&
+                !isCoordinationTool &&
+                toolCallsStarted > maxToolCalls &&
+                !toolBudgetExceeded &&
+                !processClosed
+              ) {
+                toolBudgetExceeded = true;
+                proc.kill("SIGTERM");
+                forceKillTimer = setTimeout(() => proc.kill("SIGKILL"), 2000);
+              }
+            }
+          }
+        } catch {
+          // Pi can emit non-JSON diagnostic lines; they are retained in stdout.
+        }
+      };
+
       proc.stdout.setEncoding("utf8");
       proc.stderr.setEncoding("utf8");
       proc.stdout.on("data", (chunk: string) => {
@@ -1754,36 +1801,7 @@ export async function runPiAgent(
           if (newline < 0) break;
           const line = stdoutLineBuffer.slice(0, newline).trim();
           stdoutLineBuffer = stdoutLineBuffer.slice(newline + 1);
-          if (!line) continue;
-          try {
-            const progress = piAgentProgressFromRuntimeEvent(JSON.parse(line));
-            if (progress) {
-              if (progressObserver) progressObserver(progress);
-              if (progress.action === "tool_started") {
-                const toolName = typeof progress.tool === "string" ? progress.tool : "";
-                const isCoordinationTool =
-                  toolName === PI_TOOL_NAMES.complete ||
-                  toolName === PI_TOOL_NAMES.activity ||
-                  toolName === PI_TOOL_NAMES.context;
-                if (!isCoordinationTool) {
-                  toolCallsStarted += 1;
-                }
-                if (
-                  maxToolCalls !== null &&
-                  !isCoordinationTool &&
-                  toolCallsStarted > maxToolCalls &&
-                  !toolBudgetExceeded &&
-                  !processClosed
-                ) {
-                  toolBudgetExceeded = true;
-                  proc.kill("SIGTERM");
-                  forceKillTimer = setTimeout(() => proc.kill("SIGKILL"), 2000);
-                }
-              }
-            }
-          } catch {
-            // Pi can emit non-JSON diagnostic lines; they are retained in stdout.
-          }
+          consumeJsonLine(line);
         }
       });
       proc.stderr.on("data", (chunk: string) => {
@@ -1832,9 +1850,15 @@ export async function runPiAgent(
           resolve(result);
         };
         proc.on("error", (error) => settle({ code: -1, error }));
-        proc.on("close", (code) => settle({
-          code: terminationRequestedAfterCompletion ? 0 : (code ?? -1),
-        }));
+        proc.on("close", (code) => {
+          if (stdoutLineBuffer.trim()) {
+            consumeJsonLine(stdoutLineBuffer.trim());
+            stdoutLineBuffer = "";
+          }
+          settle({
+            code: terminationRequestedAfterCompletion ? 0 : (code ?? -1),
+          });
+        });
       });
 
       if (stalled) {
@@ -1864,6 +1888,13 @@ export async function runPiAgent(
     }
     if (exit.error) {
       stderr += stderr.endsWith("\n") || stderr.length === 0 ? String(exit.error) : `\n${String(exit.error)}`;
+    }
+    if (server.getResult() === null && unrecoveredPiError) {
+      const msg = `pi runtime error: ${unrecoveredPiError}\n`;
+      stderr += stderr.endsWith("\n") || stderr.length === 0 ? msg : `\n${msg}`;
+      if (exit.code === 0) {
+        exit = { ...exit, code: 1 };
+      }
     }
     await server.finalizeToolCalls();
     const tooling = server.getToolingSnapshot();

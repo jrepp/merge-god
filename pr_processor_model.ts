@@ -15,13 +15,18 @@ import {
   prDetailsTitle,
   prDetailsUrl,
 } from "./pr_details_access_model";
-import { prStateFromAgentDecision, type PrProcessingState } from "./pr_state";
+import {
+  isComplianceFailureText,
+  isSecurityFailureText,
+  isSystemicProviderErrorText,
+  prStateFromAgentDecision,
+  type PrProcessingState,
+} from "./pr_state";
 import { PI_TOOL_NAMES } from "./pi/tool_contract";
 import type { ReviewGateStatus } from "./review_gate_model";
 import type { RemediationPolicyDecision } from "./remediation_policy_model";
 
 export type PrProcessingMode = "for-review" | "for-landing" | string;
-import { isComplianceFailureText, isSecurityFailureText } from "./pr_state";
 
 export type PrProcessingFailureState = "blocked" | "failed" | "failed:compliance" | "failed:security";
 
@@ -118,6 +123,8 @@ export interface PrAgentResultDecision {
   failure_state: PrProcessingFailureState | null;
   gate_status: "pass" | "blocked" | "failed";
   gate_explanation: string;
+  provider_failure?: boolean;
+  retry_exhausted?: boolean;
 }
 
 export interface PrMergeVerification {
@@ -211,11 +218,100 @@ export function extractBudgetTerminationReason(text: string): string | null {
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]!;
-    if (/^pi (?:tool-call budget exceeded|process timed out|watchdog:)/i.test(line)) {
+    if (/^pi (?:tool-call budget exceeded|process timed out|watchdog:|runtime error:)/i.test(line)) {
       return line;
     }
   }
   return null;
+}
+
+/**
+ * Update the rolling unrecovered assistant/runtime error state across pi's
+ * `--mode json` event stream. Clears transient turn errors if a subsequent
+ * assistant turn completes normally without an error.
+ */
+export function updatePiStreamErrorState(
+  currentError: string | null,
+  eventValue: unknown,
+): string | null {
+  if (typeof eventValue !== "object" || eventValue === null) return currentError;
+  const event = eventValue as Record<string, unknown>;
+  const type = typeof event["type"] === "string" ? event["type"] : "";
+
+  if (type === "error") {
+    const errObj = asRecord(event["error"]);
+    const detail = firstConciseText(
+      event["errorMessage"],
+      event["message"],
+      typeof event["error"] === "string" ? event["error"] : "",
+      errObj["message"],
+      errObj["error"],
+    );
+    return detail || "unknown pi stream error";
+  }
+
+  if (type === "message_end" || type === "turn_end") {
+    const msg = asRecord(event["message"]);
+    if (Object.keys(msg).length === 0) return currentError;
+    const stopReason = conciseFailureText(msg["stopReason"]);
+    const errorMessage = conciseFailureText(msg["errorMessage"]);
+    if (stopReason === "error" || errorMessage.length > 0) {
+      return errorMessage || "assistant turn ended with stopReason=error";
+    }
+    if (msg["role"] === "assistant") {
+      return null;
+    }
+    return currentError;
+  }
+
+  if (type === "agent_end" && Array.isArray(event["messages"])) {
+    for (let i = event["messages"].length - 1; i >= 0; i--) {
+      const msg = asRecord(event["messages"][i]);
+      if (msg["role"] !== "assistant") continue;
+      const stopReason = conciseFailureText(msg["stopReason"]);
+      const errorMessage = conciseFailureText(msg["errorMessage"]);
+      if (stopReason === "error" || errorMessage.length > 0) {
+        return errorMessage || "assistant turn ended with stopReason=error";
+      }
+      return null;
+    }
+  }
+
+  return currentError;
+}
+
+export function extractPiRuntimeErrorFromJsonStream(stdout: string): string | null {
+  if (!stdout) return null;
+  let state: string | null = null;
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith("{")) continue;
+    try {
+      state = updatePiStreamErrorState(state, JSON.parse(line));
+    } catch {
+      // Ignore non-JSON or truncated diagnostic lines.
+    }
+  }
+  return state;
+}
+
+function nonJsonStreamStdout(stdout: string): string {
+  if (!stdout) return "";
+  const kept: string[] = [];
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+        if (typeof parsed["type"] === "string") continue;
+      } catch {
+        // Keep malformed non-event text.
+      }
+    }
+    kept.push(trimmed);
+  }
+  return kept.join(" ");
 }
 
 export function piAgentFailureReason(
@@ -226,14 +322,16 @@ export function piAgentFailureReason(
 ): string {
   const status = prAgentResultStatus(result);
   const budgetReason = extractBudgetTerminationReason(stderr);
+  const streamError = extractPiRuntimeErrorFromJsonStream(stdout);
+  const runtimeReason = budgetReason ?? (streamError ? `pi runtime error: ${streamError}` : null);
   const candidates = [
     prAgentResultFailureDetail(result),
-    budgetReason ?? "",
+    runtimeReason ?? "",
     stderr,
-    stdout,
+    nonJsonStreamStdout(stdout),
   ];
   const detail = candidates.map(conciseFailureText).find(Boolean);
-  if (budgetReason && !prAgentResultFailureDetail(result)) return budgetReason;
+  if (runtimeReason && !prAgentResultFailureDetail(result)) return runtimeReason;
   if (returncode !== 0 && detail) return `pi exited ${returncode}: ${detail}`;
   if (returncode !== 0) return `pi exited ${returncode}`;
   if (result === null || result === undefined) return `pi agent exited without reporting ${PI_TOOL_NAMES.complete} result`;
@@ -268,6 +366,10 @@ export function classifyPrFailureState(
   result: unknown = null,
   failedCheckNames: readonly string[] = [],
 ): PrProcessingFailureState {
+  if ((result === null || result === undefined) && isSystemicProviderErrorText(reason)) {
+    return "failed";
+  }
+
   const text = [
     reason,
     prAgentResultStatusText(result),
@@ -288,7 +390,7 @@ export function classifyPrFailureState(
   }
 
   if (
-    /\b(blocked|need|needs|needed|requires?|manual|human|approval|permission|permissions|credential|credentials|auth|authentication|authorization|rate limit)\b/.test(
+    /\b(blocked|need|needs|needed|requires?|manual|human|maintainer|operator|approval|authorize|authorization|permission|permissions|credential|credentials|auth|authentication|rate limit|branch protection|ruleset|not allowed on this repository)\b/.test(
       text,
     )
   ) {
@@ -327,6 +429,9 @@ export function classifyPrAgentResult(
   const failureReason = agentSucceeded && mergeVerification?.failure_reason
     ? mergeVerification.failure_reason
     : piAgentFailureReason(result.returncode, result.result, result.stderr, result.stdout);
+  const providerFailure =
+    (result.result === null || result.result === undefined) &&
+    isSystemicProviderErrorText(failureReason);
   const failureState = classifyPrFailureState(failureReason, result.result, failedCheckNames);
   const gateStatus: "blocked" | "failed" = failureState === "blocked" ? "blocked" : "failed";
   return {
@@ -335,6 +440,37 @@ export function classifyPrAgentResult(
     failure_state: failureState,
     gate_status: gateStatus,
     gate_explanation: failureReason,
+    ...(providerFailure ? { provider_failure: true } : {}),
+  };
+}
+
+export function applyPrRetryBudget(
+  decision: PrAgentResultDecision,
+  opts: {
+    attemptNumber: number;
+    maxAttempts: number;
+    headAdvanced: boolean;
+    headSha?: string | null;
+  },
+): PrAgentResultDecision {
+  const maxAttempts = Math.max(1, opts.maxAttempts);
+  if (
+    decision.success ||
+    decision.provider_failure ||
+    opts.headAdvanced ||
+    (decision.failure_state !== "failed" && decision.failure_state !== null) ||
+    opts.attemptNumber < maxAttempts
+  ) {
+    return decision;
+  }
+  const shaNote = opts.headSha ? ` on ${opts.headSha.slice(0, 7)}` : "";
+  const exhaustionNote = `Retry budget exhausted (${opts.attemptNumber}/${maxAttempts} attempts${shaNote}); marking merge:failed.`;
+  return {
+    ...decision,
+    failure_state: "failed",
+    gate_status: "failed",
+    retry_exhausted: true,
+    gate_explanation: `${decision.gate_explanation} — ${exhaustionNote}`,
   };
 }
 

@@ -137,9 +137,26 @@ export function isComplianceFailureText(text: string): boolean {
   );
 }
 
+export function isProviderAuthFailureText(text: string): boolean {
+  return /\b(401|unauthorized|credential helper|cred-helper|invalid api key|api key auth failed|failed to resolve api key|missing api key|no api key|provider authentication failed|authentication failed for provider|auth failed for provider|token expired|re-authenticate)\b/i.test(
+    text,
+  );
+}
+
+export function isProviderUnreachableFailureText(text: string): boolean {
+  return /\b(econnrefused|enotfound|econnreset|etimedout|502 bad gateway|503 service unavailable|504 gateway timeout|model provider unreachable|provider unreachable)\b/i.test(
+    text,
+  );
+}
+
+export function isSystemicProviderErrorText(text: string): boolean {
+  return isProviderAuthFailureText(text) || isProviderUnreachableFailureText(text);
+}
+
 export interface PrAgentStateDecisionLike {
   success?: boolean;
   failure_state?: "blocked" | "failed" | "failed:compliance" | "failed:security" | null;
+  retry_exhausted?: boolean;
 }
 
 export function prStateFromAgentDecision(decision: PrAgentStateDecisionLike): PrProcessingState {
@@ -147,5 +164,6 @@ export function prStateFromAgentDecision(decision: PrAgentStateDecisionLike): Pr
   if (decision.failure_state === "failed:security") return "failed:security";
   if (decision.failure_state === "failed:compliance") return "failed:compliance";
   if (decision.failure_state === "blocked") return "blocked";
+  if (decision.retry_exhausted) return "failed";
   return "ready";
 }

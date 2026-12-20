@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import {
+  computeRepoFailureCooldownMs,
   DashboardController,
   detectSystemicProviderFailure,
   parseWorkerProfiles,
@@ -390,6 +391,25 @@ describe("dashboard runtime + HTTP/SSE server", () => {
       assert.equal(sysAuth.isSystemic, true);
       assert.equal(sysAuth.cause, "provider_auth");
 
+      const rhaiisAuth = detectSystemicProviderFailure(
+        'pi runtime error: API key auth failed for provider rhaiis: Failed to resolve API key for provider "rhaiis" from shell command: rhaiis-cred-helper token',
+        78_000,
+      );
+      assert.equal(rhaiisAuth.isSystemic, true);
+      assert.equal(rhaiisAuth.cause, "provider_auth");
+
+      const rapidZeroToken = detectSystemicProviderFailure(
+        "pi agent exited without reporting mg_complete result",
+        4_010,
+      );
+      assert.equal(rapidZeroToken.isSystemic, true);
+      assert.equal(rapidZeroToken.cause, "rapid_zero_token_failure");
+
+      assert.equal(computeRepoFailureCooldownMs(0), 0);
+      assert.equal(computeRepoFailureCooldownMs(1), 60_000);
+      assert.equal(computeRepoFailureCooldownMs(2), 120_000);
+      assert.equal(computeRepoFailureCooldownMs(10), 15 * 60_000);
+
       abort.abort();
     } finally {
       controller.stopAll();
@@ -455,5 +475,78 @@ describe("dashboard runtime + HTTP/SSE server", () => {
     assert.equal(sideBySide.primary?.model, "model-1");
     assert.equal(sideBySide.shadowProfiles.length, 1);
     assert.equal(sideBySide.shadowProfiles[0]?.model, "model-2");
+  });
+
+  test("automatically parks workers on live provider_auth events and automatically unparks when credentials recover", async () => {
+    const { dir, repoDir, scriptPath } = makeTempConfig();
+    const configPath = path.join(dir, "config.yaml");
+    writeFileSync(
+      configPath,
+      [
+        "worker_profiles:",
+        "  - name: glm-5-3",
+        "    provider: rhaiis",
+        "    model: glm-5-3",
+        "repos:",
+        `  - name: sample-repo`,
+        `    path: ${repoDir}`,
+        "    enabled: true",
+      ].join("\n") + "\n",
+    );
+
+    let authHealthy = false;
+    const controller = new DashboardController({
+      configPath,
+      scriptPath,
+      dryRun: true,
+      workers: 2,
+      parkProbeIntervalMs: 10,
+      probeProviderAuth: async (provider) => provider === "rhaiis" && authHealthy,
+    });
+    try {
+      assert.equal(controller.loadConfig().ok, true);
+      controller.setWorkerCount(2);
+      assert.equal(controller.getWorkerPoolStatus().state, "running");
+
+      const monitor = controller.getMonitor("sample-repo")!;
+      monitor.processEvent({
+        event: "process_pr",
+        data: {
+          action: "complete",
+          pr_number: 32,
+          success: false,
+          provider_failure: true,
+          duration: 1.4,
+          reason:
+            'pi runtime error: API key auth failed for provider rhaiis: Failed to resolve API key for provider "rhaiis" from shell command: rhaiis-cred-helper token',
+        },
+      });
+
+      const parked = controller.getWorkerPoolStatus();
+      assert.equal(parked.state, "parked");
+      assert.equal(parked.parked_cause, "provider_auth");
+      assert.equal(parked.target_workers, 0);
+      assert.equal(parked.resume_workers, 2);
+
+      // Probe while still unauthenticated keeps pool parked
+      assert.equal(await controller.maybeProbeParkedProviderRecovery(1000), false);
+      assert.equal(controller.getWorkerPoolStatus().state, "parked");
+
+      // Once re-auth completes, probe automatically unparks and restores worker target
+      authHealthy = true;
+      assert.equal(await controller.maybeProbeParkedProviderRecovery(2000), true);
+      const resumed = controller.getWorkerPoolStatus();
+      assert.equal(resumed.state, "running");
+      assert.equal(resumed.target_workers, 2);
+      assert.equal(resumed.parked_cause, null);
+
+      // Manual park is never auto-unparked by credential probe
+      controller.parkWorkers("operator maintenance", "manual");
+      assert.equal(await controller.maybeProbeParkedProviderRecovery(3000), false);
+      assert.equal(controller.getWorkerPoolStatus().state, "parked");
+    } finally {
+      controller.stopAll();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

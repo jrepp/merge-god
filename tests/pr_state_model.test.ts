@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import {
   activePrStateLabel,
   isPrStateLabel,
+  isProviderAuthFailureText,
+  isSystemicProviderErrorText,
   prStateFromAgentDecision,
   prStateLabel,
   prStateLabelNames,
@@ -59,5 +61,20 @@ describe("PR state model", () => {
     assert.equal(prStateFromAgentDecision({ success: false, failure_state: "failed:security" }), "failed:security");
     assert.equal(prStateFromAgentDecision({ success: false, failure_state: "failed" }), "ready");
     assert.equal(prStateFromAgentDecision({ success: false, failure_state: null }), "ready");
+    assert.equal(
+      prStateFromAgentDecision({ success: false, failure_state: "failed", retry_exhausted: true }),
+      "failed",
+    );
+  });
+
+  test("identifies systemic model-provider auth and reachability failures", () => {
+    assert.equal(
+      isProviderAuthFailureText(
+        'pi runtime error: API key auth failed for provider rhaiis: Failed to resolve API key for provider "rhaiis" from shell command: rhaiis-cred-helper token',
+      ),
+      true,
+    );
+    assert.equal(isSystemicProviderErrorText("Model provider 503 Service Unavailable"), true);
+    assert.equal(isSystemicProviderErrorText("unit tests failed in Go package"), false);
   });
 });

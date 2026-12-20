@@ -57,7 +57,8 @@ import { validateGitRef } from "./git_ref";
 import { analyzeCiStatus, gatherPrContextFromSource } from "./pr_context_gatherer";
 import { GhCliPullRequestContextSource } from "./pr_context_source";
 import {
-  findOwnedReviewGateCacheCommentId,
+  findOwnedReviewGateCacheComment as findOwnedReviewGateCacheCommentRecord,
+  isReviewGateCommentUnchanged,
   planReviewGateCommentCommand,
 } from "./review_gate_comment_model";
 import {
@@ -69,14 +70,16 @@ import {
   activePrStateLabel,
   DEFAULT_STALE_PROCESSING_MINUTES,
   isStaleProcessingLabel,
+  isSystemicProviderErrorText,
   PR_STATE_LABELS,
   prStateLabel,
   stalePrStateLabelNames,
   type PrProcessingState,
 } from "./pr_state";
-import { prDetailsLabels, prDetailsNumber } from "./pr_details_access_model";
+import { prDetailsHeadSha, prDetailsLabels, prDetailsNumber } from "./pr_details_access_model";
 import { prQueueInfoFromRecord } from "./pr_queue_display_model";
 import {
+  applyPrRetryBudget,
   buildPrAgentCompletionPlan,
   buildPrAgentExceptionPlan,
   buildPrAgentWorkItemPlan,
@@ -612,24 +615,43 @@ function createDefaultPrContextSource(): GhCliPullRequestContextSource {
 
 const ensuredPrStateLabels = new Set<string>();
 const ensuredRemediationModeLabels = new Set<string>();
+let preloadedRepoLabels = false;
+const inMemoryPrShaAttempts = new Map<string, { headSha: string | null; attempts: number }>();
+let lastProviderFailureReason: string | null = null;
 
 function isAlreadyExistsError(stderr: string): boolean {
   return /already exists|name already exists/i.test(stderr);
 }
 
-function ensurePrStateLabels(): boolean {
-  let ok = true;
-  for (const state of Object.keys(PR_STATE_LABELS) as PrProcessingState[]) {
-    ok = ensurePrStateLabel(state) && ok;
+function preloadExistingRepoLabels(): void {
+  if (preloadedRepoLabels) return;
+  preloadedRepoLabels = true;
+  const [returncode, stdout] = runCommand(["gh", "label", "list", "--json", "name", "--limit", "100"], undefined, 30);
+  if (returncode !== 0 || !stdout.trim()) return;
+  try {
+    const parsed = JSON.parse(stdout) as unknown;
+    if (!Array.isArray(parsed)) return;
+    const knownStateLabels = new Set(Object.values(PR_STATE_LABELS).map((l) => l.name.toLowerCase()));
+    const knownRemediationLabels = new Set(Object.values(REMEDIATION_MODE_LABELS).map((l) => l.name.toLowerCase()));
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const rawName = (item as Record<string, unknown>)["name"];
+      if (typeof rawName !== "string") continue;
+      const lower = rawName.trim().toLowerCase();
+      if (knownStateLabels.has(lower)) ensuredPrStateLabels.add(lower);
+      if (knownRemediationLabels.has(lower)) ensuredRemediationModeLabels.add(lower);
+    }
+  } catch {
+    // Fall back to per-label create on parse failure.
   }
-  return ok;
 }
 
 export function ensureRemediationModeLabels(): boolean {
+  preloadExistingRepoLabels();
   let ok = true;
   for (const mode of Object.keys(REMEDIATION_MODE_LABELS) as RemediationMode[]) {
     const label = REMEDIATION_MODE_LABELS[mode];
-    if (ensuredRemediationModeLabels.has(label.name)) continue;
+    if (ensuredRemediationModeLabels.has(label.name.toLowerCase())) continue;
     const [returncode, _stdout, stderr] = runCommand(
       [
         "gh",
@@ -654,14 +676,15 @@ export function ensureRemediationModeLabels(): boolean {
       ok = false;
       continue;
     }
-    ensuredRemediationModeLabels.add(label.name);
+    ensuredRemediationModeLabels.add(label.name.toLowerCase());
   }
   return ok;
 }
 
 function ensurePrStateLabel(state: PrProcessingState): boolean {
+  preloadExistingRepoLabels();
   const label = prStateLabel(state);
-  if (ensuredPrStateLabels.has(label.name)) return true;
+  if (ensuredPrStateLabels.has(label.name.toLowerCase())) return true;
 
   const [returncode, _stdout, stderr] = runCommand(
     [
@@ -688,39 +711,87 @@ function ensurePrStateLabel(state: PrProcessingState): boolean {
     return false;
   }
 
-  ensuredPrStateLabels.add(label.name);
+  ensuredPrStateLabels.add(label.name.toLowerCase());
   return true;
 }
 
-export function setPrStateLabel(prNumber: number, state: PrProcessingState, reason = ""): boolean {
-  if (!ensurePrStateLabels()) return false;
+function readCurrentIssueLabelsLower(prNumber: number, knownLabels?: readonly string[]): Set<string> | null {
+  if (knownLabels) {
+    return new Set(knownLabels.map((l) => l.trim().toLowerCase()).filter(Boolean));
+  }
+  const [code, stdout] = runCommand(["gh", "issue", "view", String(prNumber), "--json", "labels"], undefined, 30);
+  if (code !== 0 || !stdout.trim()) return null;
+  try {
+    const parsed = JSON.parse(stdout) as Record<string, unknown>;
+    if (!Array.isArray(parsed["labels"])) return null;
+    const set = new Set<string>();
+    for (const item of parsed["labels"]) {
+      if (typeof item === "string" && item.trim()) {
+        set.add(item.trim().toLowerCase());
+      } else if (item && typeof item === "object" && typeof (item as Record<string, unknown>)["name"] === "string") {
+        set.add(String((item as Record<string, unknown>)["name"]).trim().toLowerCase());
+      }
+    }
+    return set;
+  } catch {
+    return null;
+  }
+}
+
+export function setPrStateLabel(
+  prNumber: number,
+  state: PrProcessingState,
+  reason = "",
+  knownLabels?: readonly string[],
+): boolean {
+  if (!ensurePrStateLabel(state)) return false;
 
   const targetLabel = prStateLabel(state).name;
-  const [returncode, _stdout, stderr] = runCommand(
-    [
-      "gh",
-      "issue",
-      "edit",
-      String(prNumber),
-      "--add-label",
-      targetLabel,
-    ],
-    undefined,
-    30,
-  );
+  const targetLower = targetLabel.toLowerCase();
+  const presentLower = readCurrentIssueLabelsLower(prNumber, knownLabels);
+  const allStaleLabels = stalePrStateLabelNames(state);
+  const staleLabels = presentLower
+    ? allStaleLabels.filter((s) => presentLower.has(s.toLowerCase()))
+    : allStaleLabels;
+  const alreadyHasTarget = presentLower ? presentLower.has(targetLower) : false;
 
-  if (returncode !== 0) {
+  if (alreadyHasTarget && staleLabels.length === 0) {
     logJson("pr_state_label", {
-      action: "update_failed",
+      action: "unchanged",
       pr_number: prNumber,
       state,
       label: targetLabel,
-      stderr,
+      reason: reason ? reason.slice(0, 240) : undefined,
     });
-    return false;
+    return true;
   }
 
-  const staleLabels = stalePrStateLabelNames(state);
+  if (!alreadyHasTarget) {
+    const [returncode, _stdout, stderr] = runCommand(
+      [
+        "gh",
+        "issue",
+        "edit",
+        String(prNumber),
+        "--add-label",
+        targetLabel,
+      ],
+      undefined,
+      30,
+    );
+
+    if (returncode !== 0) {
+      logJson("pr_state_label", {
+        action: "update_failed",
+        pr_number: prNumber,
+        state,
+        label: targetLabel,
+        stderr,
+      });
+      return false;
+    }
+  }
+
   for (const staleLabel of staleLabels) {
     const [removeCode, _removeStdout, removeStderr] = runCommand(
       ["gh", "issue", "edit", String(prNumber), "--remove-label", staleLabel],
@@ -1135,17 +1206,17 @@ async function currentGitHubLoginAsync(): Promise<string | null> {
   return currentGhLogin;
 }
 
-function findOwnedReviewGateCacheComment(prNumber: number): number | null {
+function findOwnedReviewGateCacheComment(prNumber: number): { id: number; body: string } | null {
   const comments = getPrComments(prNumber);
-  return findOwnedReviewGateCacheCommentId(comments, currentGitHubLogin());
+  return findOwnedReviewGateCacheCommentRecord(comments, currentGitHubLogin());
 }
 
-async function findOwnedReviewGateCacheCommentAsync(prNumber: number): Promise<number | null> {
+async function findOwnedReviewGateCacheCommentAsync(prNumber: number): Promise<{ id: number; body: string } | null> {
   const [comments, login] = await Promise.all([
     getPrCommentsAsync(prNumber),
     currentGitHubLoginAsync(),
   ]);
-  return findOwnedReviewGateCacheCommentId(comments, login);
+  return findOwnedReviewGateCacheCommentRecord(comments, login);
 }
 
 export function updateReviewGateStatusComment(
@@ -1154,8 +1225,16 @@ export function updateReviewGateStatusComment(
   opts: { updatedAt?: string; evidence?: ReviewGateEvidenceSummary | null } = {},
 ): boolean {
   const body = renderPublishedReviewGateStatusComment(gates, opts.updatedAt, opts.evidence ?? null);
-  const existingCommentId = findOwnedReviewGateCacheComment(prNumber);
-  const plan = planReviewGateCommentCommand(prNumber, body, existingCommentId);
+  const existing = findOwnedReviewGateCacheComment(prNumber);
+  if (existing && isReviewGateCommentUnchanged(existing.body, body)) {
+    logJson("review_gate_comment", {
+      action: "unchanged",
+      pr_number: prNumber,
+      gate_count: gates.length,
+    });
+    return true;
+  }
+  const plan = planReviewGateCommentCommand(prNumber, body, existing?.id ?? null);
   const [returncode, _stdout, stderr] = runCommand(plan.args, undefined, 30, 1024 * 1024);
   if (returncode !== 0) {
     logJson("review_gate_comment", {
@@ -1181,8 +1260,16 @@ export async function updateReviewGateStatusCommentAsync(
   opts: { updatedAt?: string; evidence?: ReviewGateEvidenceSummary | null } = {},
 ): Promise<boolean> {
   const body = renderPublishedReviewGateStatusComment(gates, opts.updatedAt, opts.evidence ?? null);
-  const existingCommentId = await findOwnedReviewGateCacheCommentAsync(prNumber);
-  const plan = planReviewGateCommentCommand(prNumber, body, existingCommentId);
+  const existing = await findOwnedReviewGateCacheCommentAsync(prNumber);
+  if (existing && isReviewGateCommentUnchanged(existing.body, body)) {
+    logJson("review_gate_comment", {
+      action: "unchanged",
+      pr_number: prNumber,
+      gate_count: gates.length,
+    });
+    return true;
+  }
+  const plan = planReviewGateCommentCommand(prNumber, body, existing?.id ?? null);
   const [returncode, _stdout, stderr] = await createSpawnCommandRunner(logJson).run(
     plan.args,
     undefined,
@@ -2054,7 +2141,7 @@ export async function processPr(
     base_branch: baseBranch,
     mode,
   });
-  setPrStateLabel(prNumber, "processing", `Started ${mode}`);
+  setPrStateLabel(prNumber, "processing", `Started ${mode}`, prDetailsLabels(pr));
 
   const startNotification = buildPrProcessingStartNotification(inputResult.value);
   await sendNotification(
@@ -2133,7 +2220,6 @@ export async function processPr(
     });
   }
   const reviewGateEvidence = evidenceSummaryFromPrDetailsAndContext(prDetails, prContextDict);
-  await updateReviewGateStatusCommentAsync(prNumber, reviewGateStatuses, { evidence: reviewGateEvidence });
 
   prContextDict["guidelines"] = guidelines;
   prContextDict["commit_examples"] = commitExamples;
@@ -2154,6 +2240,7 @@ export async function processPr(
   }
 
   if (remediationRuntimeReason) {
+    await updateReviewGateStatusCommentAsync(prNumber, reviewGateStatuses, { evidence: reviewGateEvidence });
     logJson("process_pr", {
       action: "remediation_policy_blocked",
       pr_number: prNumber,
@@ -2161,16 +2248,17 @@ export async function processPr(
       remediation_policy: remediationPolicySummary(remediationPolicy),
       reason: remediationRuntimeReason,
     });
-    setPrStateLabel(prNumber, "blocked", remediationRuntimeReason);
+    setPrStateLabel(prNumber, "blocked", remediationRuntimeReason, prDetailsLabels(prDetails));
     return false;
   }
 
   prContextDict["merge_strategy"] = detectRepoMergeStrategy();
   let prompt = buildPrPrompt(prDetails, prContextDict, guidelines, commitExamples, mergeRules);
+  const currentHeadSha = prDetailsHeadSha(prDetails) || null;
   if (appStore && repoName) {
     try {
       const checkpoint = appStore.getLatestWorkCheckpoint(repoName, prNumber);
-      if (checkpoint) {
+      if (checkpoint && (!checkpoint.head_sha || !currentHeadSha || checkpoint.head_sha === currentHeadSha)) {
         prompt += formatResumeCheckpointSection(checkpoint);
         logJson("process_pr", {
           action: "resume_checkpoint_loaded",
@@ -2277,37 +2365,107 @@ export async function processPr(
     const failedCheckNames = extractFailedCheckNames(prContextDict);
     const prMode: "for-review" | "for-landing" = mode === "for-review" ? "for-review" : "for-landing";
     const preliminaryAgentDecision = classifyPrAgentResult(piResult, undefined, failedCheckNames, prMode);
+    const prDetailsObserved = getPrDetails(prNumber);
     const prDetailsAfterCompletion = prMode === "for-landing"
-      ? getPrDetails(prNumber)
+      ? prDetailsObserved
       : undefined;
-    const agentDecision = classifyPrAgentResult(piResult, prDetailsAfterCompletion, failedCheckNames, prMode);
-    if (appStore && repoName) {
-      try {
-        if (agentDecision.success) {
+    const rawAgentDecision = classifyPrAgentResult(piResult, prDetailsAfterCompletion, failedCheckNames, prMode);
+    const preHeadSha = prDetailsHeadSha(prDetails) || null;
+    const postHeadSha = prDetailsHeadSha(prDetailsObserved) || preHeadSha;
+    const headAdvanced = Boolean(preHeadSha && postHeadSha && preHeadSha !== postHeadSha);
+
+    if (rawAgentDecision.provider_failure) {
+      lastProviderFailureReason = rawAgentDecision.failure_reason ?? "Systemic model provider failure";
+      logJson("process_pr", {
+        action: "complete",
+        pr_number: prNumber,
+        phase: "3/3",
+        success: false,
+        provider_failure: true,
+        processing_state: "ready",
+        duration,
+        reason: rawAgentDecision.failure_reason,
+        returncode: piResult.returncode,
+        stdout_bytes: Buffer.byteLength(piResult.stdout, "utf8"),
+        stderr_bytes: Buffer.byteLength(piResult.stderr, "utf8"),
+        result: piResult.result,
+        token_usage: agentUsage,
+        annotation_labels: [],
+        annotation_labels_applied: true,
+        mode,
+      });
+      setPrStateLabel(
+        prNumber,
+        "ready",
+        rawAgentDecision.failure_reason ?? "",
+        prDetailsLabels(prDetailsObserved),
+      );
+      if (trajectoryRuntime && trajectoryStart) {
+        const closeout = trajectoryRuntime.completePrAgentWorkflow(trajectoryStart.ids, {
+          success: false,
+          summary: rawAgentDecision.failure_reason,
+          error_message: rawAgentDecision.failure_reason,
+        });
+        trajectoryClosed = true;
+        logJson("trajectory_closeout", {
+          pr_number: prNumber,
+          run_id: trajectoryStart.ids.run_id,
+          complete: closeout.complete,
+          closeout,
+        });
+      }
+      return false;
+    }
+
+    const attemptKey = `${repoName ?? process.cwd()}#${prNumber}`;
+    let attemptNumber = 0;
+    if (rawAgentDecision.success) {
+      inMemoryPrShaAttempts.delete(attemptKey);
+      if (appStore && repoName) {
+        try {
           appStore.clearWorkCheckpoint(repoName, prNumber);
-        } else {
+        } catch {
+          // ignore checkpoint clear error
+        }
+      }
+    } else {
+      const prevMem = inMemoryPrShaAttempts.get(attemptKey);
+      const memAttempts = prevMem && prevMem.headSha === postHeadSha ? prevMem.attempts + 1 : 1;
+      inMemoryPrShaAttempts.set(attemptKey, { headSha: postHeadSha, attempts: memAttempts });
+      attemptNumber = memAttempts;
+      if (appStore && repoName) {
+        try {
           const summarySoFar = typeof piResult.result?.["summary"] === "string"
             ? piResult.result["summary"]
             : null;
           const toolCallsUsed = typeof piResult.result?.["tool_calls_used"] === "number"
             ? piResult.result["tool_calls_used"]
             : (piResult.tooling?.calls?.length ?? 0);
-          appStore.saveWorkCheckpoint({
+          const saved = appStore.saveWorkCheckpoint({
             repo_name: repoName,
             pr_number: prNumber,
             mode,
-            head_sha: typeof prDetails["headRefOid"] === "string" ? prDetails["headRefOid"] : null,
+            head_sha: postHeadSha,
             provider: process.env["PI_PROVIDER"] ?? null,
             model: process.env["PI_MODEL"] ?? null,
-            failure_reason: agentDecision.failure_reason ?? "PR processing failed",
+            failure_reason: rawAgentDecision.failure_reason ?? "PR processing failed",
             tool_calls_used: toolCallsUsed,
             summary_so_far: summarySoFar,
           });
+          attemptNumber = saved.attempt_number;
+        } catch {
+          // ignore checkpoint write error
         }
-      } catch {
-        // ignore checkpoint write error
       }
     }
+
+    const maxAttempts = Math.max(1, remediationPolicy.budget.max_fix_attempts || 3);
+    const agentDecision = applyPrRetryBudget(rawAgentDecision, {
+      attemptNumber,
+      maxAttempts,
+      headAdvanced,
+      headSha: postHeadSha,
+    });
     if (preliminaryAgentDecision.success) {
       logJson("verify_pr_merge", {
         action: agentDecision.success ? "verified" : "not_merged",
@@ -2358,8 +2516,11 @@ export async function processPr(
       pr_number: prNumber,
       phase: "3/3",
       success: agentDecision.success,
+      processing_state: completionPlan.state,
       duration,
       reason: agentDecision.failure_reason,
+      attempt_number: attemptNumber || undefined,
+      retry_exhausted: agentDecision.retry_exhausted || undefined,
       returncode: piResult.returncode,
       stdout_bytes: Buffer.byteLength(piResult.stdout, "utf8"),
       stderr_bytes: Buffer.byteLength(piResult.stderr, "utf8"),
@@ -2374,6 +2535,7 @@ export async function processPr(
       prNumber,
       completionPlan.state,
       completionPlan.success ? "Pi agent completed successfully" : agentDecision.failure_reason ?? "",
+      prDetailsLabels(prDetailsObserved),
     );
     await sendNotification(
       completionPlan.notification.message,
@@ -3040,10 +3202,11 @@ export async function main(): Promise<void> {
       db = new SyncStore(dbPath);
       await db.initialize();
       appStore = new AppStore(dbPath);
-      repoName = basename(repoPath);
+      repoName = process.env["MERGE_GOD_REPO_NAME"]?.trim() || basename(repoPath);
       if (metricsRegistry) {
         registerAgentMetrics(metricsRegistry, { dbPath, repo: args.repo, repoName });
-      }      logJson("startup", { database_enabled: true, db_path: dbPath, repo_name: repoName });
+      }
+      logJson("startup", { database_enabled: true, db_path: dbPath, repo_name: repoName });
     } catch (e) {
       logJson("startup", {
         database_error: errMsg(e),
@@ -3215,7 +3378,8 @@ export async function main(): Promise<void> {
         })),
       });
     }
-    for (const planned of stackMergeOrderPlan.ordered) {
+    for (let plannedIdx = 0; plannedIdx < stackMergeOrderPlan.ordered.length; plannedIdx++) {
+      const planned = stackMergeOrderPlan.ordered[plannedIdx]!;
       const pr = planned.pr;
       const mode = planned.mode;
       const prNumber = prDetailsNumber(pr) ?? undefined;
@@ -3243,8 +3407,9 @@ export async function main(): Promise<void> {
           });
           setPrStateLabel(
             prNumber,
-            "blocked",
+            "failed",
             `Circuit breaker: ${streak.consecutive_failures} consecutive failures (${(streak.last_error ?? "unknown").slice(0, 100)})`,
+            prDetailsLabels(pr),
           );
           continue;
         }
@@ -3254,6 +3419,20 @@ export async function main(): Promise<void> {
       loopMetrics?.active(processingPrs.size, processingIssues.size);
       loopMetrics?.phase("processing", prNumber);
       const prStartedAt = Date.now();
+      lastProviderFailureReason = null;
+      const standaloneRecordHistory = Boolean(appStore && repoName && prNumber && !args.dryRun && !process.env["MERGE_GOD_REPO_NAME"]);
+      let standaloneProcessingId: number | null = null;
+      if (standaloneRecordHistory && appStore && repoName && prNumber) {
+        try {
+          standaloneProcessingId = appStore.recordProcessingStart(repoName, prNumber, mode, {
+            title: pr["title"],
+            head_branch: pr["headRefName"],
+            base_branch: pr["baseRefName"],
+          });
+        } catch {
+          standaloneProcessingId = null;
+        }
+      }
 
       try {
         const success = await processPr(
@@ -3269,6 +3448,16 @@ export async function main(): Promise<void> {
           appStore,
           processingDependencies,
         );
+        if (standaloneProcessingId !== null && appStore) {
+          try {
+            const latestErr = !success && repoName && prNumber
+              ? (lastProviderFailureReason ?? appStore.getLatestWorkCheckpoint(repoName, prNumber)?.failure_reason ?? "PR processing failed")
+              : null;
+            appStore.recordProcessingComplete(standaloneProcessingId, success, latestErr);
+          } catch {
+            // ignore standalone history error
+          }
+        }
         loopMetrics?.prProcessed(success ? "success" : "failure");
         if (prNumber) {
           loopMetrics?.prEvent(
@@ -3280,8 +3469,24 @@ export async function main(): Promise<void> {
         }
         if (success && prNumber) processingPrs.delete(prNumber);
         totalProcessed++;
+        if (lastProviderFailureReason) {
+          logJson("iteration", {
+            number: iteration,
+            action: "abort_provider_failure",
+            pr_number: prNumber,
+            reason: lastProviderFailureReason,
+          });
+          break;
+        }
       } catch (e) {
         const reason = errMsg(e);
+        if (standaloneProcessingId !== null && appStore) {
+          try {
+            appStore.recordProcessingComplete(standaloneProcessingId, false, reason);
+          } catch {
+            // ignore standalone history error
+          }
+        }
         loopMetrics?.prProcessed("failure");
         if (prNumber) {
           loopMetrics?.prEvent(prNumber, "completed", "failure", (Date.now() - prStartedAt) / 1000);
@@ -3292,10 +3497,24 @@ export async function main(): Promise<void> {
           mode,
           error: reason,
         });
-        if (prNumber) setPrStateLabel(prNumber, classifyPrFailureState(reason), reason);
+        if (prNumber) {
+          const nextState = isSystemicProviderErrorText(reason) ? "ready" : classifyPrFailureState(reason);
+          setPrStateLabel(prNumber, nextState, reason, prDetailsLabels(pr));
+        }
         if (prNumber) processingPrs.delete(prNumber);
+        if (isSystemicProviderErrorText(reason)) {
+          logJson("iteration", {
+            number: iteration,
+            action: "abort_provider_failure",
+            pr_number: prNumber,
+            reason,
+          });
+          break;
+        }
       }
-      await sleep(args.betweenItemsSleepSeconds * 1000);
+      if (plannedIdx + 1 < stackMergeOrderPlan.ordered.length) {
+        await sleep(args.betweenItemsSleepSeconds * 1000);
+      }
     }
     processingPrs.clear();
     loopMetrics?.phase("idle");

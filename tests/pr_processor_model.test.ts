@@ -8,6 +8,7 @@ import { AppStore } from "../app_store";
 import { formatResumeCheckpointSection } from "../pr_prompt";
 
 import {
+  applyPrRetryBudget,
   buildPrAgentCompletionPlan,
   buildPrAgentExceptionPlan,
   buildPrAgentWorkItemPlan,
@@ -16,6 +17,7 @@ import {
   classifyPrAgentResult,
   classifyPrFailureState,
   extractFailedCheckNames,
+  extractPiRuntimeErrorFromJsonStream,
   normalizePrProcessingInput,
   prAgentResultFailureDetail,
   prAgentResultStatus,
@@ -517,5 +519,160 @@ describe("PR processor model", () => {
     assert.equal(reconciledAfterSigterm.success, true);
     assert.equal(reconciledAfterSigterm.failure_reason, null);
     assert.match(reconciledAfterSigterm.gate_explanation, /MERGED on GitHub/i);
+  });
+
+  test("surfaces pi --mode json assistant stopReason=error instead of generic missing mg_complete", () => {
+    const rhaiisJsonStream = [
+      JSON.stringify({ type: "session", version: 3, id: "s1" }),
+      JSON.stringify({ type: "agent_start" }),
+      JSON.stringify({
+        type: "message_end",
+        message: {
+          role: "assistant",
+          provider: "rhaiis",
+          model: "glm-5-3",
+          stopReason: "error",
+          errorMessage:
+            'API key auth failed for provider rhaiis: Failed to resolve API key for provider "rhaiis" from shell command: rhaiis-cred-helper token',
+        },
+      }),
+      JSON.stringify({ type: "agent_settled", aborted: false }),
+    ].join("\n");
+
+    assert.equal(
+      extractPiRuntimeErrorFromJsonStream(rhaiisJsonStream),
+      'API key auth failed for provider rhaiis: Failed to resolve API key for provider "rhaiis" from shell command: rhaiis-cred-helper token',
+    );
+    assert.equal(
+      piAgentFailureReason(0, null, "", rhaiisJsonStream),
+      'pi runtime error: API key auth failed for provider rhaiis: Failed to resolve API key for provider "rhaiis" from shell command: rhaiis-cred-helper token',
+    );
+
+    const decision = classifyPrAgentResult(
+      { returncode: 0, result: null, stderr: "", stdout: rhaiisJsonStream },
+      { state: "OPEN", mergedAt: null },
+      [],
+      "for-review",
+    );
+    assert.equal(decision.success, false);
+    assert.equal(decision.provider_failure, true);
+    assert.equal(decision.failure_state, "failed");
+
+    const recoveredStream = [
+      JSON.stringify({
+        type: "message_end",
+        message: { role: "assistant", stopReason: "error", errorMessage: "transient 429" },
+      }),
+      JSON.stringify({
+        type: "message_end",
+        message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "ok" }] },
+      }),
+    ].join("\n");
+    assert.equal(extractPiRuntimeErrorFromJsonStream(recoveredStream), null);
+  });
+
+  test("classifies repository merge-strategy and ruleset holds as blocked and escalates exhausted same-SHA retries to merge:failed", () => {
+    assert.equal(
+      classifyPrFailureState(
+        "GraphQL: Merge commits are not allowed on this repository. Maintainer must enable merge commits or operator must explicitly authorize squash/rebase.",
+      ),
+      "blocked",
+    );
+
+    const input = {
+      pr_number: 32,
+      title: "chore: upgrade governance checks",
+      head_branch: "chore/upgrade-checks",
+      base_branch: "main",
+      url: "https://github.example.test/org/service-repo/pull/32",
+      mode: "for-review",
+    };
+    const rawDecision = classifyPrAgentResult(
+      { returncode: 0, result: null, stderr: "", stdout: "" },
+      { state: "OPEN", mergedAt: null },
+      [],
+      "for-review",
+    );
+
+    const attempt1 = applyPrRetryBudget(rawDecision, {
+      attemptNumber: 1,
+      maxAttempts: 3,
+      headAdvanced: false,
+      headSha: "3a49d333277dc868b786f04aaf338ccfda697f09",
+    });
+    assert.equal(attempt1.retry_exhausted, undefined);
+    assert.equal(buildPrAgentCompletionPlan(input, attempt1, 0, 4.0).state, "ready");
+
+    const attempt3 = applyPrRetryBudget(rawDecision, {
+      attemptNumber: 3,
+      maxAttempts: 3,
+      headAdvanced: false,
+      headSha: "3a49d333277dc868b786f04aaf338ccfda697f09",
+    });
+    assert.equal(attempt3.retry_exhausted, true);
+    assert.match(attempt3.gate_explanation, /Retry budget exhausted \(3\/3 attempts on 3a49d33\)/);
+    assert.equal(buildPrAgentCompletionPlan(input, attempt3, 0, 4.0).state, "failed");
+
+    const advanced = applyPrRetryBudget(rawDecision, {
+      attemptNumber: 3,
+      maxAttempts: 3,
+      headAdvanced: true,
+      headSha: "9999999999999999999999999999999999999999",
+    });
+    assert.equal(advanced.retry_exhausted, undefined);
+    assert.equal(buildPrAgentCompletionPlan(input, advanced, 0, 4.0).state, "ready");
+  });
+
+  test("AppStore tracks per-SHA checkpoint attempts and matches slug/short repo names in consecutive failure streaks", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "mg-checkpoint-test-"));
+    const store = new AppStore(path.join(dir, "state.db"));
+    try {
+      const c1 = store.saveWorkCheckpoint({
+        repo_name: "org/service-repo",
+        pr_number: 32,
+        mode: "for-review",
+        head_sha: "aaaa111",
+        failure_reason: "first failure",
+      });
+      assert.equal(c1.attempt_number, 1);
+      assert.match(formatResumeCheckpointSection(c1), /Prior Attempt #1/);
+
+      const c2 = store.saveWorkCheckpoint({
+        repo_name: "org/service-repo",
+        pr_number: 32,
+        mode: "for-review",
+        head_sha: "aaaa111",
+        failure_reason: "second failure on same SHA",
+      });
+      assert.equal(c2.attempt_number, 2);
+
+      const cNewSha = store.saveWorkCheckpoint({
+        repo_name: "org/service-repo",
+        pr_number: 32,
+        mode: "for-review",
+        head_sha: "bbbb222",
+        failure_reason: "failure on new SHA",
+      });
+      assert.equal(cNewSha.attempt_number, 1);
+
+      const id1 = store.recordProcessingStart("org/service-repo", 32, "for-review");
+      store.recordProcessingComplete(id1, false, "unit tests failed");
+      const id2 = store.recordProcessingStart("org/service-repo", 32, "for-review");
+      store.recordProcessingComplete(
+        id2,
+        false,
+        'pi runtime error: API key auth failed for provider rhaiis: Failed to resolve API key for provider "rhaiis"',
+      );
+      const id3 = store.recordProcessingStart("org/service-repo", 32, "for-review");
+      store.recordProcessingComplete(id3, false, "ci checks still failing");
+
+      const streakByShort = store.getConsecutivePrFailures("service-repo", 32);
+      assert.equal(streakByShort.consecutive_failures, 2);
+      const streakBySlug = store.getConsecutivePrFailures("org/service-repo", 32);
+      assert.equal(streakBySlug.consecutive_failures, 2);
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
