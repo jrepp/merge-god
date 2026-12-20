@@ -222,6 +222,7 @@ export function App() {
 
             {route.page === "acolytes" && (
               <AgentActivityView
+                live={status === "connected"}
                 repos={snapshot.repos}
                 selectedRepoName={route.repoName}
                 nowMs={nowMs}

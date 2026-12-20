@@ -41,6 +41,9 @@ export {
   createGitLabForge,
 } from "./forge";
 
+export { createPullRequestReviewApi, type PullRequestReviewApi, type ReviewPullRequest, type ReviewFile,
+  type PublishedReview, type ReviewComment, type InlineReviewComment } from "./review-api";
+
 // Git client
 export { GitClient, GitClientError } from "./git-client";
 

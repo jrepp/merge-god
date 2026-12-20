@@ -7,6 +7,7 @@ import type { DashboardSnapshot } from "../types";
 import type { PageId } from "../hooks/useRoute";
 import { OrnateFrame, SanctumAstrolabe } from "./SacredSigil";
 import { LabelPill } from "./LabelPill";
+import { DeliveryBoard, deliveryEntries } from "./DeliveryBoard";
 
 interface SanctumOverviewPageProps {
   snapshot: DashboardSnapshot;
@@ -60,6 +61,7 @@ export function SanctumOverviewPage({ live = true, snapshot, nowMs, onNavigate, 
 
   return (
     <div className="space-y-5">
+      <DeliveryBoard repos={repos} nowMs={nowMs} live={live} workers={snapshot.worker_pool} onInspect={(name) => onNavigate("acolytes", name)} />
       <section className="sanctum-panel overview" aria-label="Sanctum of the Merge">
         <div className="altar">
           <button
@@ -71,7 +73,7 @@ export function SanctumOverviewPage({ live = true, snapshot, nowMs, onNavigate, 
             <SanctumAstrolabe
               readiness={fleet.total_repos ? fleet.readiness : null}
               active={live && active}
-              successes={fleet.successes}
+              successes={deliveryEntries(repos).filter(({ entry }) => entry.merge_verified).length}
               live={live}
             />
             <span className="ritual-state">
@@ -98,10 +100,11 @@ export function SanctumOverviewPage({ live = true, snapshot, nowMs, onNavigate, 
             <AltarRow label="Blocked workflows" value={fleet.workflow_blocked} warn />
             <AltarRow label="Branches out of sync" value={fleet.sync_debt} warn />
             <AltarRow label="Approvals" value={fleet.confirmations} warn onClick={() => onNavigate("decrees")} />
-            <h2>Completed rites</h2>
-            <AltarRow label="PRs processed" value={fleet.prs_processed} />
-            <AltarRow label="Passed / failed" value={`${fleet.successes} / ${fleet.failures}`} />
-            <AltarRow label="Success rate" value={fleet.success_rate === null ? "—" : `${fleet.success_rate}%`} onClick={() => onNavigate("analysis")} />
+            <h2>Historical run reports</h2>
+            <AltarRow label="PR runs processed" value={fleet.prs_processed} />
+            <AltarRow label="Reported pass / fail" value={`${fleet.successes} / ${fleet.failures}`} />
+            <AltarRow label="Reported pass rate" value={fleet.success_rate === null ? "—" : `${fleet.success_rate}%`} onClick={() => onNavigate("analysis")} />
+            <p className="text-xs text-[var(--color-text-muted)]">Legacy run reports are not verified landings.</p>
             {!fleet.prs_processed && <p className="text-xs text-[var(--color-text-muted)]">No completed runs yet</p>}
           </div>
         </div>
@@ -150,7 +153,8 @@ export function SanctumOverviewPage({ live = true, snapshot, nowMs, onNavigate, 
 
       {activeRuns.length > 0 && (
         <OrnateFrame
-          title={`Active acolytes (${activeRuns.length})`}
+          title={`Acolyte runtime (${activeRuns.length})`}
+          subtitle="Tool calls show activity, not delivered changes. See the forge above for PR evidence."
         >
           <div className="divide-y divide-[var(--color-border)]/50">
             {activeRuns.map((repo) => {

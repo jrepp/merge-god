@@ -85,6 +85,7 @@ import {
 } from "./queue_context_summary_model";
 import { isReviewGateCacheBody } from "./review_gate_cache";
 import { normalizeReviewDecision } from "./review_decision_model";
+import { SEMANTIC_GATE_IDS } from "./semantic_review";
 
 function recordValue(value: unknown): Record<string, unknown> {
   return recordShapeItem(value) ?? {};
@@ -327,14 +328,16 @@ export function buildPrPrompt(
           ? "⚠️"
           : "⏳";
     parts.push("## Review Status", "", `${emoji} **${reviewDecision}**`, "");
+  } else {
+    parts.push("## Review Status", "", "Not supplied. Read live GitHub metadata before concluding approval or changes requested; missing status is not evidence of a hold.", "");
   }
 
   const reviewComments = prContextReviewComments(prContext);
   if (reviewComments.length > 0) {
     parts.push(
-      "## Code Review Comments (MUST ADDRESS)",
+      reviewDecision === "CHANGES_REQUESTED" ? "## Published blocking review comments — reference while parked" : "## Code Review Comments (MUST ADDRESS)",
       "",
-      "These are inline code review comments that require your attention:",
+      reviewDecision === "CHANGES_REQUESTED" ? "Reference this existing feedback; do not silently repair over the review hold." : "Address these comments by fixing evidenced defects, answering questions, and distinguishing optional suggestions from blockers:",
       "",
     );
     let i = 1;
@@ -393,6 +396,14 @@ export function buildPrPrompt(
     parts.push("");
   }
 
+  if (reviewDecision === "CHANGES_REQUESTED") {
+    parts.push("## Explicit changes-requested park", "",
+      "This PR already has a GitHub CHANGES_REQUESTED review. It is parked, not an eligible remediation or landing task.",
+      "Reference its published blocking comments and identify the smallest owner action. Do not edit files, run remediation, push, or attempt a merge while this hold exists.",
+      "The author must address the feedback and obtain explicit re-review/unpark. Do not represent another reviewer's certainty as your own assessment.",
+      "If the coordinator already recorded the terminal park, stop. Otherwise report the existing review hold with mg_complete status=failure; do not invent a successful completion.", "");
+    return parts.join("\n");
+  }
   parts.push("---", "", "## Your Mission", "", `**Working on**: ${title}`, "");
 
   if (body) {
@@ -415,7 +426,7 @@ export function buildPrPrompt(
 
   if (reviewComments.length > 0) {
     tasks.push(
-      `${taskNum}. Address ALL ${reviewComments.length} code review comments with appropriate changes`,
+      `${taskNum}. Address ALL ${reviewComments.length} code review comments: fix evidenced defects, answer questions, and treat optional suggestions as non-blocking`,
     );
     taskNum++;
   }
@@ -437,7 +448,8 @@ export function buildPrPrompt(
   tasks.push(`${taskNum}. Run targeted tests and checks for the modified packages/files first (only run full-repo suites when required by repo rules)`);
   tasks.push(`${taskNum + 1}. Push changes back to \`${headBranch}\``);
   tasks.push(`${taskNum + 2}. Verify CI passes on GitHub after pushing`);
-  tasks.push(`${taskNum + 3}. Merge through GitHub using the ${mergeLabel}; prefer a remote-only gh invocation if local worktrees already have \`${baseBranch}\` checked out`);
+  tasks.push(`${taskNum + 3}. Publish the current-head semantic review and actionable inline findings with \`mg_activity action=review\`; unresolved blockers must request changes and park, not merge`);
+  tasks.push(`${taskNum + 4}. Only after a current non-blocking semantic review and required CI/approvals, merge through GitHub using the ${mergeLabel}; prefer a remote-only gh invocation if local worktrees already have \`${baseBranch}\` checked out`);
 
   parts.push(...tasks);
   parts.push("");
@@ -482,7 +494,7 @@ export function buildPrPrompt(
     `- ✅ Merge through GitHub with \`gh pr merge ${mergeFlag}\`; avoid local checkout side effects when another worktree owns the base branch`,
     "- ✅ **Execution & Budget Discipline:** Run targeted package/file tests first instead of looping full-repo test suites; do not re-run the same failing command more than twice without changing code or narrowing scope",
     "- ❌ **Avoid silent blocking CI waits:** Do not run unbounded `gh pr checks --watch` loops (silent waits trigger the stall watchdog); poll `gh pr checks` briefly with short bounded intervals, or in `for-review` mode push verified fixes and call `mg_complete` without waiting for slow CI matrices",
-    "- ✅ **Always call `mg_complete`:** Report structured completion well before hitting time/tool budgets — if blocked by branch protection, missing secrets, or unresolvable external gates, call `mg_complete` with `status: \"failure\"` and a concise blocker summary instead of looping until timeout",
+    "- ✅ **Always call `mg_complete`:** Report structured completion well before hitting time/tool budgets — if blocked by branch protection, missing secrets, or unresolvable external gates, call `mg_complete` with `status: \"failure\"` and a concise blocker summary instead of looping until timeout. Exception: a parked action=review already records terminal completion; do not complete again",
     "- ✅ Respond to review comments on GitHub when appropriate",
     "- ✅ If blocked, clearly document the issue and what's needed",
     "- ✅ Open a separate remediation PR only when there is concrete signal and project-doc grounding",
@@ -495,7 +507,29 @@ export function buildPrPrompt(
     "",
   );
 
+  parts.push(semanticReviewInstructions());
   return parts.join("\n");
+}
+
+export function semanticReviewInstructions(): string {
+  return [
+    "## Required semantic review and inline feedback",
+    "This is a trusted-team delivery workflow: review against the PR owner's intent and project contracts, repair bounded defects, and aim to land. Do not invent process requirements or block on personal style preferences.",
+    "Review changed lines with their surrounding code, callers, contracts, and relevant tests. Publish actionable findings inline, not just a generic completion comment. No findings is a valid result; do not manufacture a comment on every line.",
+    "Before attempting a merge, call mg_activity with action=review and a review object. This publishes the review and the same canonical semantic gates in the Merge God status comment.",
+    "Conditional policy, not a claim about this PR: only current GitHub metadata or an actual published review can establish CHANGES_REQUESTED. Do not infer a review hold from these instructions or missing review data. If that state is explicitly present, reference its blocking comments and wait for changes, re-review, and explicit unpark; do not silently repair and merge over it or represent another reviewer's certainty as your own.",
+    `Report these gate IDs exactly once: ${SEMANTIC_GATE_IDS.join(", ")}. Each row needs status (pass/blocked/unknown/skipped), explanation, confidence (high/medium/low), confidence_reason, and evidence_refs. A pass requires evidence; unknown is not a pass. Explain why a skipped gate does not apply. Non-blocking questions do not by themselves make an otherwise evidence-supported gate unknown; reserve unknown for material gaps in the gate assessment, not optional polish.`,
+    "Include head_sha (the exact current GitHub PR head), summary, verdict (approve/comment/changes_requested), coverage (complete/partial), reviewed_paths, and findings. Complete coverage must account for every changed file; be honest about unreviewed scope.",
+    "Each finding needs a stable id, gate, kind (blocking/suggestion/question), severity (critical/major/minor), confidence, confidence_reason, title, explanation, requested_change, and evidence_refs. Use repository-relative path, actual diff line, and side (RIGHT for new/context code, LEFT for removed code) when locatable. Do not guess anchors or quote secret values; unanchorable findings remain in the summary.",
+    "High confidence means concrete code-path/contract evidence or a demonstrated repro. Medium means a plausible concern with assumptions still to verify. Low means a question or hypothesis. These are qualitative assessments, not calibrated probabilities; state what is known, what is assumed, and what would settle the uncertainty. Severity and confidence are independent. If a low-confidence blocker is rejected, do not relabel it high just to satisfy the schema: investigate for new evidence or make it a non-blocking question.",
+    "Only unresolved material defects or demonstrated owner-intent/contract violations may be blocking, and they require high confidence plus concrete evidence. Questions and optional improvements must be explicitly non-blocking. An environmental CI outage, missing approval, or inability to reproduce is not by itself a code defect or a reason to request changes.",
+    "For a concrete improvement, include an optional suggestion containing only the proposed code, and explain its assumptions. Never auto-apply a speculative change just to clear a review concern.",
+    "If unresolved blocking findings remain, verdict must be changes_requested and their gates must be blocked. The review tool publishes comments first, then applies merge:changes-requested and ends the run. Stop immediately; do not merge, keep editing, clear the park, or call mg_complete again. A new commit does not automatically unpark the PR; changes and explicit re-review/unpark are required.",
+    "If reviewing your own PR, the tool uses a clearly labeled COMMENT review instead of claiming GitHub approval or REQUEST_CHANGES; published blockers still produce the explicit park state. Never impersonate an independent reviewer.",
+    "A review applies only to its head_sha. If edits are pushed after publication, re-review the new head before merging. Do not use manual labels, prose, or direct review commands as substitutes for the structured publication receipt. Required CI, independent approvals, and repository rules still apply after a non-blocking semantic review.",
+    "If the PR was already merged by another actor, report that fact without claiming you submitted a pre-merge review or cleared unresolved findings. Record any newly discovered material defect as an explicit follow-up.",
+    "",
+  ].join("\n\n");
 }
 
 /** Build a code review prompt for targeted improvements (second agent pass). */
@@ -512,6 +546,7 @@ export function buildReviewPrompt(
     `# Code Review: PR #${prNumber} - ${title}`,
     "",
     `**Branch**: ${headBranch}`,
+    "**Existing GitHub review state:** not supplied in this review-only input. Verify live metadata; do not invent an existing change request from policy text.",
     `**URL**: ${url}`,
     "",
     "## Your Mission: Code Review and Targeted Improvements",
@@ -634,6 +669,7 @@ export function buildReviewPrompt(
     parts.push("## Merge Rules", "", mergeRules, "");
   }
 
+  parts.push(semanticReviewInstructions());
   return parts.join("\n");
 }
 
@@ -702,7 +738,12 @@ export function buildIssuePrompt(input: {
     "",
     "## Important Notes",
     "",
-    `- You are currently on branch: \`${input.branchName}\``,
+    `- You are in an isolated worktree based on freshly fetched origin/\`${input.defaultBranch}\`, or preserved work from the same starting head`,
+    `- Work only in this worktree. If detached, create branch \`${input.branchName}\`; on recovery, inspect the existing branch, index, and any merge before continuing`,
+    "- Never checkout, pull into, reset, or clean the source checkout",
+    `- Publish tested commits without rewriting history: \`git push -u origin HEAD:refs/heads/${input.branchName}\``,
+    "- Add for-review to the created PR so the review and landing queue can continue the work",
+    "- Verify the PR exists on GitHub, then explicitly call mg_complete with its URL and created commits; exiting or a final narrative is not completion",
     `- Base branch: \`${input.defaultBranch}\``,
     `- This implementation should close issue #${input.issueNumber}`,
     "- Focus on completing the requirements in the issue",

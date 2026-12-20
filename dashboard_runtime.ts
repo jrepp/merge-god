@@ -29,6 +29,7 @@ import { AppStore, DatabaseError as AppDatabaseError } from "./app_store";
 import { SyncStore, DatabaseError as SyncDatabaseError } from "@merge-god/github-sync";
 import { buildOnlineAnalysisReport, type OnlineAnalysisReport } from "./online_analysis";
 import { dashboardContextSummaryFromEvent } from "./dashboard_event_model";
+import { reduceDeliveryProgress, type DeliveryProgress } from "./delivery_progress";
 import {
   buildDashboardSnapshot,
   buildRepoStateSummary,
@@ -54,7 +55,11 @@ import {
   type WorkflowStateSnapshotDto,
 } from "./dashboard_projections";
 import { prQueueInfoFromPullRequest, prQueueInfoFromRecord, type PrQueueDisplayInfo } from "./pr_queue_display_model";
-import { activePrStateLabel } from "./pr_state";
+import {
+  activePrStateLabel,
+  isProviderAuthFailureText,
+  isProviderUnreachableFailureText,
+} from "./pr_state";
 import { operatorConfigSchema } from "./schemas/config";
 import { ExecutionPolicy } from "./execution_policy";
 import {
@@ -116,7 +121,7 @@ export function processFailureReason(data: Record<string, unknown>): string {
   const explicitBudgetReason = [rawReason, rawStderr]
     .flatMap((s) => s.split(/\r?\n/).map((l) => l.trim()).filter(Boolean))
     .reverse()
-    .find((line) => /^pi (?:tool-call budget exceeded|process timed out|watchdog:)/i.test(line));
+    .find((line) => /^pi (?:tool-call budget exceeded|process timed out|watchdog:|runtime error:)/i.test(line));
   if (explicitBudgetReason) return explicitBudgetReason;
   const candidates = [
     data["reason"],
@@ -321,35 +326,44 @@ export function detectSystemicProviderFailure(
   errorMessage: string | null | undefined,
   durationMs: number,
 ): { isSystemic: boolean; cause: string; reason: string } {
-  const msg = (errorMessage ?? "").toLowerCase();
-  if (
-    msg.includes("401") ||
-    msg.includes("unauthorized") ||
-    msg.includes("credential helper") ||
-    msg.includes("invalid api key") ||
-    msg.includes("token expired")
-  ) {
+  const raw = errorMessage ?? "";
+  const msg = raw.toLowerCase();
+  if (isProviderAuthFailureText(raw)) {
     return {
       isSystemic: true,
       cause: "provider_auth",
-      reason: `Provider authentication failed (${(errorMessage ?? "401 Unauthorized").slice(0, 140)})`,
+      reason: `Provider authentication failed (${(raw || "401 Unauthorized").slice(0, 180)})`,
     };
   }
-  if (msg.includes("econnrefused") || msg.includes("enotfound") || msg.includes("503 service unavailable")) {
+  if (isProviderUnreachableFailureText(raw)) {
     return {
       isSystemic: true,
       cause: "provider_unreachable",
-      reason: `Model provider unreachable (${(errorMessage ?? "connection error").slice(0, 140)})`,
+      reason: `Model provider unreachable (${(raw || "connection error").slice(0, 180)})`,
     };
   }
-  if (durationMs > 0 && durationMs < 45_000 && msg.includes("without reporting mg_complete")) {
+  if (
+    msg.includes("zero-token empty response") ||
+    (durationMs > 0 && durationMs < 45_000 && msg.includes("without reporting mg_complete"))
+  ) {
     return {
       isSystemic: true,
       cause: "rapid_zero_token_failure",
-      reason: `Rapid agent failure (${Math.round(durationMs / 1000)}s): ${(errorMessage ?? "").slice(0, 140)}`,
+      reason: durationMs > 0
+        ? `Rapid agent failure (${Math.round(durationMs / 1000)}s): ${raw.slice(0, 180)}`
+        : `Zero-token provider failure: ${raw.slice(0, 180)}`,
     };
   }
   return { isSystemic: false, cause: "none", reason: "" };
+}
+
+export function computeRepoFailureCooldownMs(
+  consecutiveFailures: number,
+  baseMs = 60_000,
+  maxMs = 15 * 60_000,
+): number {
+  if (consecutiveFailures <= 0) return 0;
+  return Math.min(maxMs, baseMs * Math.pow(2, Math.min(consecutiveFailures - 1, 6)));
 }
 
 export interface WorkerDispatchPlan {
@@ -415,9 +429,11 @@ export function planWorkerDispatch(input: {
 }
 
 export interface RepoMonitorChangeEvent {
-  type: "state" | "confirmation" | "log" | "notification";
+  type: "state" | "confirmation" | "log" | "notification" | "systemic_failure";
   repoName: string;
   notification?: NotificationSnapshot;
+  failureReason?: string;
+  agentDurationMs?: number | null;
 }
 
 export class RepoMonitor {
@@ -450,6 +466,7 @@ export class RepoMonitor {
   current_pr: string | null = null;
   lastProcessedPr: number | null = null;
   lastFailureReason: string | null = null;
+  lastAgentDurationMs: number | null = null;
   current_action: string | null = null;
   last_update: Date | null = null;
   logs = new BoundedArray<string>(200);
@@ -463,7 +480,10 @@ export class RepoMonitor {
   stateLoaded = false;
 
   prQueue: PrQueueSnapshot = { for_review: [], for_landing: [], untagged: [] };
+  delivery: DeliveryProgress | null = null;
+  deliveryHistory = new BoundedArray<DeliveryProgress>(20);
   processingPR: ProcessingPrSnapshot | null = null;
+  processingIssue: { number: number; title: string; started_at: string } | null = null;
   currentProcessingId: number | null = null;
 
   agentHistory = new BoundedArray<AgentInvocation>(50);
@@ -867,6 +887,7 @@ export class RepoMonitor {
         this.exitCode = code;
         this.agentRunning = false;
         this.processingPR = null;
+        this.processingIssue = null;
         this.currentAgentInvocation = null;
         if (this.status !== "stopped" && !this.status.startsWith("error:")) {
           this.status = code === 0 ? "idle" : "crashed";
@@ -907,6 +928,7 @@ export class RepoMonitor {
       this.exitCode = null;
       this.lastProcessedPr = null;
       this.lastFailureReason = null;
+      this.lastAgentDurationMs = null;
       this.status = "starting";
       this.emit("state");
 
@@ -919,12 +941,14 @@ export class RepoMonitor {
       child.stderr?.setEncoding("utf8");
       child.stdout?.on("data", (data: string) => this.onChildData(data));
       child.stderr?.on("data", (data: string) => this.onChildData(data));
-      child.on("exit", (code) => {
+      child.on("close", (code) => {
+        this.flushLineBuffer();
         this.exited = true;
         this.exitCode = code;
         this.process = null;
         this.agentRunning = false;
         this.processingPR = null;
+        this.processingIssue = null;
         this.currentAgentInvocation = null;
         if (this.status !== "stopped") {
           this.status = code === 0 ? "idle" : "error";
@@ -938,6 +962,7 @@ export class RepoMonitor {
         this.process = null;
         this.agentRunning = false;
         this.processingPR = null;
+        this.processingIssue = null;
         this.currentAgentInvocation = null;
         this.status = "error";
         this.emit("state");
@@ -952,13 +977,26 @@ export class RepoMonitor {
     while ((idx = this.lineBuffer.indexOf("\n")) >= 0) {
       const line = this.lineBuffer.slice(0, idx).trim();
       this.lineBuffer = this.lineBuffer.slice(idx + 1);
-      if (!line) continue;
-      try {
-        const event = JSON.parse(line) as Record<string, unknown>;
-        this.processEvent(event);
-      } catch {
-        this.appendLog(line);
+      this.consumeChildLine(line);
+    }
+  }
+
+  private flushLineBuffer(): void {
+    const trailing = this.lineBuffer.trim();
+    this.lineBuffer = "";
+    if (trailing) this.consumeChildLine(trailing);
+  }
+
+  private consumeChildLine(line: string): void {
+    if (!line) return;
+    try {
+      const event = JSON.parse(line) as Record<string, unknown>;
+      this.processEvent(event);
+    } catch {
+      if (!this.lastFailureReason && (isProviderAuthFailureText(line) || isProviderUnreachableFailureText(line))) {
+        this.lastFailureReason = line.slice(0, ERROR_TRUNCATE_LENGTH);
       }
+      this.appendLog(line);
     }
   }
 
@@ -1008,6 +1046,10 @@ export class RepoMonitor {
     this.last_update = new Date();
     const eventType = toStr(event["event"]);
     const data = asRecord(event["data"]);
+    if ((eventType === "process_pr" || eventType === "process_issue") && data["action"] === "start" && this.delivery) {
+      this.deliveryHistory.append({ ...this.delivery });
+    }
+    this.delivery = reduceDeliveryProgress(this.delivery, eventType, data, this.last_update.toISOString());
 
     this.logWriter?.logJson({ ...event, repo: this.name });
 
@@ -1025,6 +1067,38 @@ export class RepoMonitor {
       this.handleFetchPrs(data);
     } else if (eventType === "process_pr") {
       this.handleProcessPr(data);
+    } else if (eventType === "process_issue") {
+      const action = toStr(data["action"]);
+      if (action === "start" && typeof data["issue_number"] === "number") {
+        this.processingIssue = { number: data["issue_number"], title: toStr(data["title"]), started_at: nowIso() };
+        this.current_pr = `Issue #${this.processingIssue.number}`;
+        this.status = "processing";
+        this.agentTelemetry = null;
+        this.current_action = `Implementing issue #${this.processingIssue.number}: ${this.processingIssue.title}`;
+      } else if (action === "running_pi") {
+        this.agentRunning = true;
+      } else if (action === "complete" || action.endsWith("_error")) {
+        const issueOk = data["success"] === true;
+        this.processingIssue = null;
+        this.agentRunning = false;
+        this.current_pr = null;
+        this.current_action = issueOk ? "Implementation PR verified; awaiting review" : "Issue implementation needs attention";
+        if (!issueOk) {
+          const reason = processFailureReason(data);
+          this.stats.failures += 1;
+          this.lastFailureReason = reason;
+          const dur = toNum(data["duration"]);
+          this.lastAgentDurationMs = dur > 0 ? Math.round(dur * 1000) : null;
+          if (detectSystemicProviderFailure(reason, this.lastAgentDurationMs ?? 0).isSystemic) {
+            this.onChange?.({
+              type: "systemic_failure",
+              repoName: this.name,
+              failureReason: reason,
+              agentDurationMs: this.lastAgentDurationMs,
+            });
+          }
+        }
+      }
     } else if (eventType === "agent_action") {
       this.handleAgentAction(data);
     } else if (eventType === "agent_observation") {
@@ -1061,7 +1135,8 @@ export class RepoMonitor {
       const tool = toStr(data["tool"]);
       const detail = toStr(data["detail"]).trim() || null;
       const prRaw = data["pr_number"];
-      const prPrefix = typeof prRaw === "number" || typeof prRaw === "string" ? `PR #${prRaw}: ` : "";
+      const prPrefix = typeof prRaw === "number" || typeof prRaw === "string" ? `PR #${prRaw}: `
+        : typeof data["issue_number"] === "number" ? `Issue #${data["issue_number"]}: ` : "";
       const current = toNum(data["current"]);
       const total = toNum(data["total"]);
       const percentage = toNum(data["percentage"]);
@@ -1125,6 +1200,8 @@ export class RepoMonitor {
           confidence: null,
           suggested_next: "",
         });
+      } else if (action === "tool_progress" && tool) {
+        this.current_action = `${prPrefix}${tool} is still running (output received)`;
       } else if (action === "tool_completed" && tool) {
         const ok = data["success"] !== false;
         if (!ok) {
@@ -1410,13 +1487,30 @@ export class RepoMonitor {
       }
     } else if (action === "review_pass_start") {
       this.current_action = "Starting second pass for code review...";
+    } else if (action === "changes_requested_park") {
+      this.processingPR = null;
+      this.agentRunning = false;
+      this.currentAgentInvocation = null;
+      this.current_pr = null;
+      this.status = "idle";
+      this.current_action = "PR parked: changes and re-review required";
     } else if (action === "complete") {
       const success = Boolean(data["success"]);
+      this.agentRunning = false;
+      if (this.currentAgentInvocation) {
+        this.currentAgentInvocation.success = success;
+        this.currentAgentInvocation.duration = toNum(data["duration"]);
+        this.currentAgentInvocation.result = { returncode: toNum(data["returncode"], success ? 0 : 1),
+          stdout: toStr(asRecord(data["result"])["summary"]), stderr: success ? "" : processFailureReason(data) };
+        this.agentHistory.append(this.currentAgentInvocation);
+        this.currentAgentInvocation = null;
+      }
       const prNumParsed = Number.parseInt(String(prNumber), 10);
       if (Number.isFinite(prNumParsed)) {
         this.lastProcessedPr = prNumParsed;
       }
       const duration = toNum(data["duration"]);
+      this.lastAgentDurationMs = duration > 0 ? Math.round(duration * 1000) : null;
       const tasksTotal = toNum(data["tasks_total"]);
       const tasksCompleted = toNum(data["tasks_completed"]);
       const actionsTaken = toNum(data["actions_taken"]);
@@ -1426,11 +1520,22 @@ export class RepoMonitor {
         this.logs.append(
           `Completed PR #${prNumber} in ${duration.toFixed(1)}s (${tasksCompleted}/${tasksTotal} tasks, ${actionsTaken} actions)`,
         );
+      } else if (data["processing_state"] === "changes_requested" || this.delivery?.phase === "changes_requested") {
+        this.lastFailureReason = null;
+        this.logs.append(`Parked PR #${prNumber}: published changes requested; awaiting changes, re-review, and explicit unpark`);
       } else {
         this.stats.failures += 1;
         const reason = processFailureReason(data);
         this.lastFailureReason = reason;
         this.logs.append(`Failed PR #${prNumber}: ${truncate(reason, 180)} (after ${duration.toFixed(1)}s)`);
+        if (data["provider_failure"] === true || detectSystemicProviderFailure(reason, this.lastAgentDurationMs ?? 0).isSystemic) {
+          this.onChange?.({
+            type: "systemic_failure",
+            repoName: this.name,
+            failureReason: reason,
+            agentDurationMs: this.lastAgentDurationMs,
+          });
+        }
       }
       this.stats.prs_processed += 1;
       if (this.db && this.currentProcessingId !== null) {
@@ -1494,6 +1599,10 @@ export class RepoMonitor {
       this.logs.append(
         `Worktree hook pushed ${toNum(meta["commits"])} commit(s) to ${toStr(meta["target_branch"], "PR branch")}`,
       );
+    } else if (event === "git.worktree.changes_preserved") {
+      const recoveryPath = toStr(data["path"]);
+      this.current_action = "Unpublished agent work preserved for recovery";
+      this.logs.append(`Agent work preserved (not landed): ${recoveryPath}`);
     } else if (event === "git.worktree.changes_dropped") {
       const meta = asRecord(data["metadata"]);
       const dirty = asArray(meta["dirty_files"]).length;
@@ -1625,6 +1734,8 @@ export class RepoMonitor {
     const statusKey = statusKeyOf(this.status);
     const partial = {
       status_key: statusKey,
+      delivery: this.delivery,
+      delivery_history: this.deliveryHistory.toArray(),
       pending_confirmation: this.pending_confirmation,
       state_load_error: this.stateLoadError,
     };
@@ -1647,7 +1758,10 @@ export class RepoMonitor {
         for_landing: [...this.prQueue.for_landing],
         untagged: [...this.prQueue.untagged],
       },
+      delivery: this.delivery ? { ...this.delivery } : null,
+      delivery_history: this.deliveryHistory.toArray().map((entry) => ({ ...entry })),
       processing_pr: this.processingPR ? { ...this.processingPR } : null,
+      processing_issue: this.processingIssue ? { ...this.processingIssue } : null,
       agent_running: this.agentRunning,
       current_agent_invocation: this.currentAgentInvocation
         ? this.currentAgentInvocation.toSnapshot()
@@ -1689,6 +1803,43 @@ export interface DashboardControllerOptions {
   /** Optional worker pool concurrency limit; when set, repos are striped across N workers behind the scenes. */
   workers?: number | null;
   passDelaySeconds?: number;
+  parkProbeIntervalMs?: number;
+  probeProviderAuth?: (provider: string) => Promise<boolean>;
+}
+
+function defaultProbeProviderAuth(provider: string): Promise<boolean> {
+  if (provider.trim().toLowerCase() !== "rhaiis") {
+    return Promise.resolve(false);
+  }
+  return new Promise((resolveProbe) => {
+    let settled = false;
+    let outLen = 0;
+    const child = spawn("rhaiis-cred-helper", ["token"], {
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { child.kill("SIGTERM"); } catch { /* ignore */ }
+      resolveProbe(false);
+    }, 10_000);
+    timer.unref();
+    child.stdout?.on("data", (chunk: Buffer | string) => {
+      outLen += typeof chunk === "string" ? chunk.trim().length : chunk.toString("utf8").trim().length;
+    });
+    child.on("error", () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolveProbe(false);
+    });
+    child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolveProbe(code === 0 && outLen > 0);
+    });
+  });
 }
 
 export class DashboardController {
@@ -1721,6 +1872,8 @@ export class DashboardController {
   private consecutiveSystemicFailures = 0;
   private readonly parkEventsByCause = new Map<string, number>();
   private readonly failedProfileCountsByRepo = new Map<string, Map<string, number>>();
+  private readonly consecutiveFailuresByRepo = new Map<string, number>();
+  private readonly repoCooldownUntilMs = new Map<string, number>();
   private readonly inMemoryModelAttempts: Array<{
     provider: string;
     model: string;
@@ -1732,6 +1885,10 @@ export class DashboardController {
   private recentNotifications: NotificationSnapshot[] = [];
   private workflowPollHandle: ReturnType<typeof setInterval> | null = null;
   private notifyTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly parkProbeIntervalMs: number;
+  private readonly probeProviderAuthFn: (provider: string) => Promise<boolean>;
+  private lastParkProbeAtMs = 0;
+  private parkProbeInFlight = false;
 
   constructor(opts: DashboardControllerOptions) {
     this.configPath = opts.configPath;
@@ -1740,6 +1897,8 @@ export class DashboardController {
     this.logWriter = opts.logWriter ?? null;
     this.workers = opts.workers ?? null;
     this.passDelaySeconds = opts.passDelaySeconds ?? 5;
+    this.parkProbeIntervalMs = opts.parkProbeIntervalMs ?? 30_000;
+    this.probeProviderAuthFn = opts.probeProviderAuth ?? defaultProbeProviderAuth;
 
     if (!this.dryRun && opts.dbPath) {
       try {
@@ -1889,6 +2048,13 @@ export class DashboardController {
         db: this.db,
         dbPath: this.dbPath,
         onChange: (ev) => {
+          if (ev.type === "systemic_failure" && ev.failureReason && !this.parkedAt) {
+            const systemic = detectSystemicProviderFailure(ev.failureReason, ev.agentDurationMs ?? 0);
+            if (systemic.isSystemic && systemic.cause === "provider_auth") {
+              this.parkWorkers(systemic.reason, systemic.cause);
+            }
+            return;
+          }
           if (ev.type === "notification" && ev.notification) {
             this.recentNotifications = [ev.notification, ...this.recentNotifications].slice(0, 150);
           }
@@ -2016,6 +2182,8 @@ export class DashboardController {
     this.parkedReason = null;
     this.parkedCause = null;
     this.consecutiveSystemicFailures = 0;
+    this.repoCooldownUntilMs.clear();
+    this.consecutiveFailuresByRepo.clear();
     this.logWriter?.log(`UNPARKED worker pool -> restoring ${restore} worker(s)`);
     return this.setWorkerCount(restore);
   }
@@ -2175,10 +2343,58 @@ export class DashboardController {
 
     this.workflowPollHandle = setInterval(() => {
       if (!this.running) return;
+      void this.maybeProbeParkedProviderRecovery();
       this.scheduleNotify("heartbeat");
     }, 3000);
     this.workflowPollHandle.unref();
     this.scheduleNotify("started", true);
+  }
+
+  async maybeProbeParkedProviderRecovery(nowMs = Date.now()): Promise<boolean> {
+    if (!this.parkedAt || this.parkedCause !== "provider_auth" || this.parkProbeInFlight) {
+      return false;
+    }
+    if (nowMs - this.lastParkProbeAtMs < this.parkProbeIntervalMs) {
+      return false;
+    }
+    const providers = [...new Set(
+      this.workerProfiles.map((p) => p.provider.trim()).filter(Boolean),
+    )];
+    if (providers.length === 0) {
+      const envProv = process.env["PI_PROVIDER"]?.trim();
+      if (envProv) providers.push(envProv);
+    }
+    if (providers.length === 0) return false;
+
+    this.parkProbeInFlight = true;
+    this.lastParkProbeAtMs = nowMs;
+    try {
+      for (const provider of providers) {
+        const ok = await this.probeProviderAuthFn(provider);
+        if (!ok) return false;
+      }
+      if (!this.parkedAt || this.parkedCause !== "provider_auth") return false;
+      this.unparkWorkers();
+      if (this.db) {
+        try {
+          const rec = this.db.appStore.recordNotification({
+            repo_name: null,
+            title: "Worker Pool Automatically Unparked",
+            message: `Provider credentials verified (${providers.join(", ")}); worker pool automatically resumed.`,
+            priority: "default",
+            tags: ["white_check_mark", "arrow_forward"],
+            channel: "internal",
+            delivered: true,
+          });
+          this.recentNotifications = [rec, ...this.recentNotifications].slice(0, 150);
+        } catch {
+          // ignore notification persistence error
+        }
+      }
+      return true;
+    } finally {
+      this.parkProbeInFlight = false;
+    }
   }
 
   private ensureWorkerLoops(): void {
@@ -2189,16 +2405,17 @@ export class DashboardController {
     }
   }
 
-  private pickNextAvailableMonitor(): RepoMonitor | null {
+  private pickNextAvailableMonitor(nowMs = Date.now()): RepoMonitor | null {
     const enabled = this.monitors.filter((m) => m.enabled && m.status !== "stopped");
     if (enabled.length === 0) return null;
     for (let i = 0; i < enabled.length; i++) {
       const idx = (this.dispatchCursor + i) % enabled.length;
       const candidate = enabled[idx]!;
-      if (!this.inFlightRepos.has(candidate.name)) {
-        this.dispatchCursor = (idx + 1) % enabled.length;
-        return candidate;
-      }
+      if (this.inFlightRepos.has(candidate.name)) continue;
+      const cooldownUntil = this.repoCooldownUntilMs.get(candidate.name) ?? 0;
+      if (cooldownUntil > nowMs) continue;
+      this.dispatchCursor = (idx + 1) % enabled.length;
+      return candidate;
     }
     return null;
   }
@@ -2210,6 +2427,7 @@ export class DashboardController {
     success: boolean,
     durationMs: number,
     errorMessage: string | null,
+    agentDurationMs?: number | null,
   ): void {
     const provider = profile?.provider ?? (process.env["PI_PROVIDER"]?.trim() || "default");
     const model = profile?.model ?? (process.env["PI_MODEL"]?.trim() || "default");
@@ -2228,18 +2446,26 @@ export class DashboardController {
     }
 
     if (!success) {
-      const systemic = detectSystemicProviderFailure(errorMessage, durationMs);
+      const systemic = detectSystemicProviderFailure(errorMessage, agentDurationMs ?? durationMs);
       if (systemic.isSystemic) {
         this.consecutiveSystemicFailures += 1;
-        const threshold = systemic.cause === "provider_auth" ? 1 : 3;
+        const threshold = systemic.cause === "provider_auth" ? 1 : 2;
         if (this.consecutiveSystemicFailures >= threshold && !this.parkedAt) {
           this.parkWorkers(systemic.reason, systemic.cause);
         }
       } else {
         this.consecutiveSystemicFailures = 0;
+        const repoFails = (this.consecutiveFailuresByRepo.get(repoName) ?? 0) + 1;
+        this.consecutiveFailuresByRepo.set(repoName, repoFails);
+        const cooldownMs = computeRepoFailureCooldownMs(repoFails);
+        if (cooldownMs > 0) {
+          this.repoCooldownUntilMs.set(repoName, Date.now() + cooldownMs);
+        }
       }
     } else {
       this.consecutiveSystemicFailures = 0;
+      this.consecutiveFailuresByRepo.delete(repoName);
+      this.repoCooldownUntilMs.delete(repoName);
     }
 
     this.inMemoryModelAttempts.push({
@@ -2323,11 +2549,12 @@ export class DashboardController {
               success,
               durationMs,
               failureReason,
+              monitor.lastAgentDurationMs,
             );
           }
 
           // Side-by-side online comparison: execute shadow profiles in safe non-mutating --dry-run mode.
-          if (this.runPattern === "side_by_side" && plan.shadowProfiles.length > 0 && hadPrActivity) {
+          if (!this.parkedAt && this.runPattern === "side_by_side" && plan.shadowProfiles.length > 0 && hadPrActivity) {
             for (const shadow of plan.shadowProfiles) {
               const shadowStart = Date.now();
               this.logWriter?.log(
@@ -2352,7 +2579,7 @@ export class DashboardController {
         } finally {
           this.inFlightRepos.delete(monitor.name);
         }
-        if (!this.running || this.activeWorkerLoops > this.targetWorkers) break;
+        if (!this.running || this.parkedAt || this.activeWorkerLoops > this.targetWorkers) break;
         await new Promise((r) => setTimeout(r, this.passDelaySeconds * 1000));
       }
     } finally {
@@ -2399,6 +2626,8 @@ export class DashboardController {
   startRepo(name: string): boolean {
     const monitor = this.getMonitor(name);
     if (!monitor) return false;
+    this.repoCooldownUntilMs.delete(name);
+    this.consecutiveFailuresByRepo.delete(name);
     const ok = monitor.start();
     this.scheduleNotify(`${name}:start`, true);
     return ok;
@@ -2416,8 +2645,11 @@ export class DashboardController {
   restartRepo(name: string): boolean {
     const monitor = this.getMonitor(name);
     if (!monitor || !monitor.enabled) return false;
+    this.repoCooldownUntilMs.delete(name);
+    this.consecutiveFailuresByRepo.delete(name);
     monitor.stop();
     monitor.processingPR = null;
+    monitor.processingIssue = null;
     monitor.agentRunning = false;
     monitor.agentTelemetry = null;
     monitor.pending_confirmation = null;
@@ -2434,6 +2666,8 @@ export class DashboardController {
     status: string;
     pr_number: number | string | null;
     pr_title: string | null;
+    issue_number: number | null;
+    issue_title: string | null;
     mode: string | null;
     agent_running: boolean;
     started_at: string | null;
@@ -2452,8 +2686,8 @@ export class DashboardController {
     const now = Date.now();
     const runs = [];
     for (const monitor of this.monitors) {
-      if (!monitor.processingPR && !monitor.agentRunning) continue;
-      const startedAt = monitor.processingPR?.started_at ?? monitor.currentAgentInvocation?.timestamp.toISOString() ?? null;
+      if (!monitor.processingPR && !monitor.processingIssue && !monitor.agentRunning) continue;
+      const startedAt = monitor.processingPR?.started_at ?? monitor.processingIssue?.started_at ?? monitor.currentAgentInvocation?.timestamp.toISOString() ?? null;
       const startedMs = startedAt ? Date.parse(startedAt) : NaN;
       const tel = monitor.agentTelemetry;
       const lastActMs = tel?.last_activity_at ? Date.parse(tel.last_activity_at) : NaN;
@@ -2462,7 +2696,9 @@ export class DashboardController {
         status: monitor.status,
         pr_number: monitor.processingPR?.number ?? monitor.currentAgentInvocation?.pr_number ?? null,
         pr_title: monitor.processingPR?.title ?? null,
-        mode: monitor.processingPR?.mode ?? monitor.currentAgentInvocation?.mode ?? null,
+        issue_number: monitor.processingIssue?.number ?? null,
+        issue_title: monitor.processingIssue?.title ?? null,
+        mode: monitor.processingPR?.mode ?? (monitor.processingIssue ? "for-impl" : monitor.currentAgentInvocation?.mode ?? null),
         agent_running: monitor.agentRunning,
         started_at: startedAt,
         elapsed_seconds: Number.isFinite(startedMs) ? Math.max(0, Math.round((now - startedMs) / 1000)) : null,

@@ -17,7 +17,7 @@ describe("PR prompt model", () => {
         additions: 42,
         deletions: 7,
         changedFiles: 3,
-        reviewDecision: "CHANGES_REQUESTED",
+        reviewDecision: "REVIEW_REQUIRED",
       },
       {
         url: "https://github.example.test/org/repo/pull/183",
@@ -217,8 +217,9 @@ describe("PR prompt model", () => {
     assert.match(prompt, /\*\*api\*\*: FAILED/);
     assert.match(prompt, /Details: https:\/\/ci\.example\.test\/api/);
     assert.match(prompt, /⚠️ \*\*CHANGES_REQUESTED\*\*/);
-    assert.match(prompt, /Address ALL 1 code review comments/);
-    assert.match(prompt, /Fix ALL 1 failing CI checks/);
+    assert.match(prompt, /Explicit changes-requested park/);
+    assert.doesNotMatch(prompt, /Address ALL|Fix ALL|Get this PR merged successfully/);
+    assert.match(prompt, /Do not edit files, run remediation, push, or attempt a merge/);
     assert.match(prompt, /\*\*Author\*\*: reviewer/);
     assert.match(prompt, /\*\*Author\*\*: maintainer/);
     assert.match(prompt, /\*\*File\*\*: `src\/replay\.ts` \(line 8\)/);
@@ -534,5 +535,9 @@ describe("PR prompt model", () => {
     assert.match(prompt, /No repo-local merge rules found/);
     assert.match(prompt, /No examples available/);
     assert.match(prompt, /gh pr create --fill --head impl\/issue-42 --base main/);
+    assert.match(prompt, /isolated worktree based on freshly fetched/);
+    assert.match(prompt, /Never checkout, pull into, reset, or clean the source checkout/);
+    assert.match(prompt, /explicitly call mg_complete/);
+    assert.doesNotMatch(prompt, /You are currently on branch:/);
   });
 });

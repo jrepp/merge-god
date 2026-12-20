@@ -2,8 +2,11 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  findOwnedReviewGateCacheComment,
   findOwnedReviewGateCacheCommentId,
   isReviewGateCacheComment,
+  isReviewGateCommentUnchanged,
+  normalizeReviewGateCommentForComparison,
   planReviewGateCommentCommand,
   reviewGateCommentAuthorLogin,
   reviewGateCommentId,
@@ -76,5 +79,36 @@ describe("review gate comment model", () => {
         "body=updated body",
       ],
     });
+  });
+
+  test("treats comments differing only in volatile Updated timestamp as unchanged", () => {
+    const first = [
+      REVIEW_GATE_CACHE_MARKER,
+      "## Merge God status",
+      "",
+      "**Required action:** Fix or rerun the failing checks until they pass, then rerun Merge God.",
+      "",
+      "Updated: 2026-12-20T06:09:23.000Z",
+      "",
+      "| Check | Result | Details |",
+      "| --- | --- | --- |",
+      "| ci-status | fail | 2 failed out of 6 check(s). |",
+    ].join("\n");
+    const second = first.replace("2026-12-20T06:09:23.000Z", "2026-12-20T06:14:05.334Z");
+    const changed = second.replace("2 failed out of 6", "0 failed out of 6");
+
+    assert.equal(
+      normalizeReviewGateCommentForComparison(first),
+      normalizeReviewGateCommentForComparison(second),
+    );
+    assert.equal(isReviewGateCommentUnchanged(first, second), true);
+    assert.equal(isReviewGateCommentUnchanged(first, changed), false);
+    assert.equal(isReviewGateCommentUnchanged(null, first), false);
+
+    const record = findOwnedReviewGateCacheComment(
+      [{ id: 77, body: first, user: { login: "merge-god[bot]" } }],
+      "merge-god[bot]",
+    );
+    assert.deepEqual(record, { id: 77, body: first });
   });
 });

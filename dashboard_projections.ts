@@ -5,6 +5,7 @@
  * typed DTOs consumed by the HTTP API, SSE event stream, and React web UI.
  */
 
+import type { DeliveryProgress } from "./delivery_progress";
 import type { TrajectoryState } from "./trajectory";
 import type { PrQueueDisplayInfo } from "./pr_queue_display_model";
 import {
@@ -170,6 +171,8 @@ export interface AgentTelemetrySnapshot {
 }
 
 export interface RepoSnapshot {
+  delivery?: DeliveryProgress | null;
+  delivery_history?: DeliveryProgress[];
   name: string;
   path: string;
   repo: string | null;
@@ -185,6 +188,7 @@ export interface RepoSnapshot {
   stats: RepoStatsSnapshot;
   pr_queue: PrQueueSnapshot;
   processing_pr: ProcessingPrSnapshot | null;
+  processing_issue?: { number: number; title: string; started_at: string } | null;
   agent_running: boolean;
   current_agent_invocation: AgentInvocationSnapshot | null;
   agent_history: AgentInvocationSnapshot[];
@@ -357,8 +361,16 @@ export function isProblemRepoSnapshot(repo: {
   status_key: string;
   pending_confirmation: PendingConfirmationSnapshot | null;
   state_load_error: string | null;
+  delivery?: DeliveryProgress | null;
+  delivery_history?: DeliveryProgress[];
 }): boolean {
+  const latest = new Map<number, DeliveryProgress>();
+  for (const entry of [...(repo.delivery_history ?? []), ...(repo.delivery ? [repo.delivery] : [])]) {
+    const previous = latest.get(entry.pr_number);
+    if (!previous || previous.updated_at <= entry.updated_at) latest.set(entry.pr_number, entry);
+  }
   return (
+    [...latest.values()].some((entry) => entry.phase === "changes_requested") ||
     ["crashed", "error", "stopped"].includes(repo.status_key) ||
     repo.pending_confirmation !== null ||
     repo.state_load_error !== null

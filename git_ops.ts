@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -35,7 +35,7 @@ export interface GitOpsObserver {
   onMetric?(metric: GitOpsMetric): void;
 }
 
-export type WorktreeFinalizePolicy = "push_or_drop" | "drop";
+export type WorktreeFinalizePolicy = "push_or_preserve" | "preserve";
 
 export interface WorktreeFinalizeOptions {
   policy?: WorktreeFinalizePolicy;
@@ -45,7 +45,8 @@ export interface WorktreeFinalizeOptions {
 }
 
 export interface WorktreeFinalizeResult {
-  disposition: "clean" | "pushed" | "dropped";
+  disposition: "clean" | "pushed" | "preserved";
+  recovery_path: string | null;
   dirty_files: string[];
   unpushed_commits: number;
   head_sha: string | null;
@@ -57,6 +58,7 @@ export interface WorktreeFinalizeResult {
 export interface AgentWorktree {
   path: string;
   baseSha: string;
+  recovered: boolean;
   finalize(opts?: WorktreeFinalizeOptions): WorktreeFinalizeResult;
   cleanup(): void;
 }
@@ -157,16 +159,34 @@ export class GitOps {
     return pruned;
   }
 
-  createDetachedWorktree(ref = "HEAD"): AgentWorktree {
+  createDetachedWorktree(ref = "HEAD", recoveryBranch?: string): AgentWorktree {
     const root = this.root();
     const rootOps = new GitOps(root, this.observer, this.executionPolicy);
     this.pruneStaleAgentWorktrees();
-    const tempDir = mkdtempSync(path.join(tmpdir(), "merge-god-pi-"));
-    const worktreePath = path.join(tempDir, "worktree");
-    rootOps.runGit(["worktree", "add", "--detach", worktreePath, ref]);
+    const baseSha = rootOps.runGit(["rev-parse", ref], { timeout: 15 }).stdout.trim();
+    let recoveredPath: string | null = null;
+    const recoveryRoot = path.join(root, ".merge-god", "recovery");
+    if (recoveryBranch && existsSync(recoveryRoot)) {
+      for (const entry of readdirSync(recoveryRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const candidate = path.join(recoveryRoot, entry.name, "worktree");
+        try {
+          const metadata = JSON.parse(readFileSync(path.join(recoveryRoot, entry.name, "recovery.json"), "utf8"));
+          if (metadata.base_sha === baseSha && metadata.target_branch === recoveryBranch && existsSync(candidate)) {
+            recoveredPath = candidate;
+            break;
+          }
+        } catch {
+          continue;
+        }
+      }
+    }
+    const tempDir = recoveredPath ? path.dirname(recoveredPath) : mkdtempSync(path.join(tmpdir(), "merge-god-pi-"));
+    const worktreePath = recoveredPath ?? path.join(tempDir, "worktree");
+    if (!recoveredPath) rootOps.runGit(["worktree", "add", "--detach", worktreePath, ref]);
     const wtOps = new GitOps(worktreePath, this.observer, this.executionPolicy);
-    const baseSha = wtOps.runGit(["rev-parse", "HEAD"], { check: false, timeout: 15 }).stdout.trim();
-    this.emitEvent({ event: "git.worktree.created", cwd: root, path: worktreePath, metadata: { base_sha: baseSha } });
+    this.emitEvent({ event: "git.worktree.created", cwd: root, path: worktreePath,
+      metadata: { base_sha: baseSha, resumed: recoveredPath !== null } });
     this.emitMetric({ name: "git.worktree.created", value: 1 });
 
     let finalized = false;
@@ -174,12 +194,12 @@ export class GitOps {
 
     const onProcessExit = (): void => {
       if (!finalized) {
-        finalize({ policy: "drop", reason: "process_exit_hook" });
+        finalize({ policy: "preserve", reason: "process_exit_hook" });
       }
     };
     const onSignal = (): void => {
       if (!finalized) {
-        finalize({ policy: "drop", reason: "signal_hook" });
+        finalize({ policy: "preserve", reason: "signal_hook" });
       }
     };
 
@@ -198,21 +218,24 @@ export class GitOps {
       finalized = true;
       unregisterHooks();
 
-      const policy: WorktreeFinalizePolicy = opts.policy ?? "drop";
-      const targetBranch = opts.targetBranch?.trim() || null;
+      const policy: WorktreeFinalizePolicy = opts.policy ?? "preserve";
+      const targetBranch = opts.targetBranch?.trim() || recoveryBranch?.trim() || null;
       const remote = opts.remote?.trim() || "origin";
       const reason = opts.reason ?? "worktree_finalize";
 
       let dirtyFiles: string[] = [];
       let unpushedCommits = 0;
       let headSha: string | null = null;
-      let disposition: "clean" | "pushed" | "dropped" = "clean";
+      let disposition: WorktreeFinalizeResult["disposition"] = "clean";
       let pushError: string | null = null;
       let removed = false;
+      let inspectionFailed = false;
+      let recoveryPath: string | null = null;
 
       if (existsSync(worktreePath)) {
         // Inspect dirty files (ignoring any symlinked node_modules created by the harness)
         const statusRes = wtOps.runGit(["status", "--porcelain"], { check: false, timeout: 30 });
+        inspectionFailed = statusRes.status !== 0;
         if (statusRes.status === 0) {
           dirtyFiles = statusRes.stdout
             .split(/\r?\n/)
@@ -221,18 +244,19 @@ export class GitOps {
             .filter((l) => !/^\?\?\s+node_modules\/?$/.test(l));
         }
         const headRes = wtOps.runGit(["rev-parse", "HEAD"], { check: false, timeout: 15 });
+        inspectionFailed ||= headRes.status !== 0;
         if (headRes.status === 0) {
           headSha = headRes.stdout.trim() || null;
         }
         if (baseSha && headSha && headSha !== baseSha) {
           const countRes = wtOps.runGit(["rev-list", "--count", `${baseSha}..HEAD`], { check: false, timeout: 15 });
+          inspectionFailed ||= countRes.status !== 0;
           if (countRes.status === 0) {
             unpushedCommits = Number.parseInt(countRes.stdout.trim(), 10) || 0;
           }
         }
 
-        // Push clean commits if requested and targetBranch is known; otherwise drop explicitly.
-        if (policy === "push_or_drop" && targetBranch && unpushedCommits > 0 && dirtyFiles.length === 0) {
+        if (!inspectionFailed && policy === "push_or_preserve" && targetBranch && unpushedCommits > 0 && dirtyFiles.length === 0) {
           const pushRes = wtOps.runGit(["push", remote, `HEAD:refs/heads/${targetBranch}`], {
             check: false,
             timeout: 120,
@@ -264,24 +288,40 @@ export class GitOps {
           }
         }
 
-        if (disposition !== "pushed" && (dirtyFiles.length > 0 || unpushedCommits > 0)) {
-          wtOps.runGit(["reset", "--hard"], { check: false, timeout: 30 });
-          wtOps.runGit(["clean", "-fd"], { check: false, timeout: 30 });
-          disposition = "dropped";
+        if (disposition !== "pushed" && (inspectionFailed || dirtyFiles.length > 0 || unpushedCommits > 0)) {
+          disposition = "preserved";
+          recoveryPath = worktreePath;
+          try {
+            const recoveryDir = path.join(root, ".merge-god", "recovery", path.basename(tempDir));
+            mkdirSync(recoveryDir, { recursive: true, mode: 0o700 });
+            const destination = path.join(recoveryDir, "worktree");
+            if (worktreePath !== destination) {
+              const moved = rootOps.runGit(["worktree", "move", worktreePath, destination], { check: false, timeout: 60 });
+              if (moved.status === 0) recoveryPath = destination;
+            }
+            if (headSha) {
+              rootOps.runGit(["update-ref", `refs/merge-god/recovery/${path.basename(tempDir)}`, headSha], { check: false, timeout: 15 });
+            }
+            writeFileSync(path.join(recoveryDir, "recovery.json"), JSON.stringify({
+              recovery_path: recoveryPath, base_sha: baseSha, head_sha: headSha,
+              dirty_files: dirtyFiles, unpushed_commits: unpushedCommits,
+              target_branch: targetBranch, push_error: pushError, inspection_failed: inspectionFailed, reason,
+            }, null, 2), { mode: 0o600 });
+          } catch (error) {
+            this.emitEvent({ event: "git.worktree.recovery_warning", cwd: root, path: recoveryPath,
+              error: error instanceof Error ? error.message : String(error) });
+          }
           this.emitEvent({
-            event: "git.worktree.changes_dropped",
-            cwd: root,
-            path: worktreePath,
-            metadata: {
-              dirty_files: dirtyFiles,
-              unpushed_commits: unpushedCommits,
-              head_sha: headSha,
-              target_branch: targetBranch,
-              push_error: pushError,
-              reason,
-            },
+            event: "git.worktree.changes_preserved", cwd: root, path: recoveryPath,
+            metadata: { dirty_files: dirtyFiles, unpushed_commits: unpushedCommits,
+              head_sha: headSha, target_branch: targetBranch, push_error: pushError,
+              inspection_failed: inspectionFailed, reason },
           });
-          this.emitMetric({ name: "git.worktree.changes_dropped", value: 1 });
+          this.emitMetric({ name: "git.worktree.changes_preserved", value: 1 });
+          lastResult = { disposition, recovery_path: recoveryPath, dirty_files: dirtyFiles,
+            unpushed_commits: unpushedCommits, head_sha: headSha, target_branch: targetBranch,
+            push_error: pushError, removed: false };
+          return lastResult;
         }
       }
 
@@ -310,6 +350,7 @@ export class GitOps {
 
       lastResult = {
         disposition,
+        recovery_path: recoveryPath,
         dirty_files: dirtyFiles,
         unpushed_commits: unpushedCommits,
         head_sha: headSha,
@@ -323,9 +364,10 @@ export class GitOps {
     return {
       path: worktreePath,
       baseSha,
+      recovered: recoveredPath !== null,
       finalize,
       cleanup: () => {
-        finalize({ policy: "drop", reason: "cleanup" });
+        finalize({ policy: "preserve", reason: "cleanup" });
       },
     };
   }

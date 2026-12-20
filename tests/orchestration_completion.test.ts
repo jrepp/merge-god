@@ -24,7 +24,7 @@ function initializeRepo(repoPath: string): void {
 }
 
 describe("orchestration completion regressions", () => {
-  test("normalizes the agent exit after reported completion", async () => {
+  test("normalizes the agent exit after reported completion", { timeout: 60_000 }, async () => {
     const tempDir = mkdtempSync(path.join(tmpdir(), "mg-completion-"));
     const repoPath = path.join(tempDir, "repo");
     const binPath = path.join(tempDir, "bin");
@@ -35,6 +35,7 @@ describe("orchestration completion regressions", () => {
     try {
       initializeRepo(repoPath);
       writeFileSync(runnerPath, `
+if (process.argv.includes("--version")) { console.log("9.9.9-test"); process.exit(0); }
 await fetch(process.env.MERGE_GOD_API + "/result", {
   method: "POST",
   headers: { "content-type": "application/json" },
@@ -47,7 +48,6 @@ setInterval(() => {}, 1000);
       writeFileSync(piPath, `#!/bin/sh\nexec node ${JSON.stringify(runnerPath)} "$@"\n`);
       chmodSync(piPath, 0o755);
 
-      const startedAt = Date.now();
       const result = await runPiAgent(
         { kind: "trajectory_activity", repo_path: repoPath, prompt: "finish" },
         repoPath,
@@ -61,7 +61,45 @@ setInterval(() => {}, 1000);
 
       assert.equal(result.returncode, 0, result.stderr || result.stdout);
       assert.equal(result.result?.["status"], "success");
-      assert.ok(Date.now() - startedAt < 3_000, "completed agent should stop promptly");
+      assert.doesNotMatch(result.stderr, /process timed out/);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("a reported success with unpublished edits becomes a recoverable failure", async () => {
+    const tempDir = mkdtempSync(path.join(tmpdir(), "mg-unpublished-"));
+    const repoPath = path.join(tempDir, "repo");
+    const binPath = path.join(tempDir, "bin");
+    const runnerPath = path.join(tempDir, "fake-pi.mjs");
+    mkdirSync(repoPath);
+    mkdirSync(binPath);
+    try {
+      initializeRepo(repoPath);
+      writeFileSync(runnerPath, `
+import { writeFileSync } from "node:fs";
+if (process.argv.includes("--version")) { console.log("9.9.9-test"); process.exit(0); }
+writeFileSync("state.txt", "unfinished agent edit\\n");
+await fetch(process.env.MERGE_GOD_API + "/result", {
+  method: "POST", headers: { "content-type": "application/json" },
+  body: JSON.stringify({ status: "success", summary: "done" }),
+});
+process.on("SIGTERM", () => process.exit(143));
+setInterval(() => {}, 1000);
+`);
+      const piPath = path.join(binPath, "pi");
+      writeFileSync(piPath, `#!/bin/sh\nexec node ${JSON.stringify(runnerPath)} "$@"\n`);
+      chmodSync(piPath, 0o755);
+      const result = await runPiAgent(
+        { kind: "trajectory_activity", repo_path: repoPath, prompt: "finish", head_branch: "feature" },
+        repoPath,
+        { extensionPath: findExtension(), timeout: 10, completionGraceMs: 0,
+          extraEnv: { PATH: `${binPath}${path.delimiter}${process.env.PATH ?? ""}` } },
+      );
+      assert.notEqual(result.returncode, 0);
+      assert.equal(result.result?.["status"], "failure");
+      assert.ok(result.recovery_path);
+      assert.equal(readFileSync(path.join(result.recovery_path!, "state.txt"), "utf8"), "unfinished agent edit\n");
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }

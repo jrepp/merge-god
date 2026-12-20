@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { AppStore } from "../../app_store";
-import { findExtension, runPiAgent, type PiAgentResult } from "../../coordination";
+import { findExtension, runPiAgent, type PiAgentProgress, type PiAgentResult } from "../../coordination";
 import type { TrajectoryState } from "../../trajectory";
 import { TrajectoryRuntime, type RuntimeStartResult } from "../../trajectory_runtime";
 
@@ -14,6 +14,10 @@ export type PiAgentScenario =
   | "success_without_cost"
   | "agent_crash_before_session"
   | "agent_stall_before_session"
+  | "agent_stall_then_success"
+  | "agent_narrative_without_completion"
+  | "agent_settle_reminder_completes"
+  | "agent_provider_http_401"
   | "agent_reported_failure"
   | "agent_crash_mid_turn"
   | "agent_timeout"
@@ -35,11 +39,14 @@ export interface PiHarnessRun {
   git_events: string[];
   git_metrics: string[];
   observations: string[];
+  progress: PiAgentProgress[];
 }
 
 export interface PiHarnessRunOptions {
   timeout_ms?: number;
   completion_grace_ms?: number;
+  stall_timeout_seconds?: number;
+  max_restarts?: number;
 }
 
 const RUNNER_PATH = fileURLToPath(new URL("../fixtures/fake_pi_agent.mjs", import.meta.url));
@@ -97,6 +104,7 @@ export class PiAgentHarness {
     const gitEvents: string[] = [];
     const gitMetrics: string[] = [];
     const observations: string[] = [];
+    const progress: PiAgentProgress[] = [];
     const startedAt = Date.now();
     const timeoutMs = options.timeout_ms ?? (
       scenario === "agent_timeout" || scenario === "agent_stall_before_session" || scenario === "tool_timeout"
@@ -120,6 +128,7 @@ export class PiAgentHarness {
         extraEnv: {
           PATH: `${this.binDir}${path.delimiter}${process.env.PATH ?? ""}`,
           MERGE_GOD_FAULT_SCENARIO: scenario,
+          MERGE_GOD_FAULT_ATTEMPT_FILE: path.join(this.temp_dir, `attempt-${sequence}.json`),
         },
         trajectory: this.runtime.bridgeForPiAgent(started.ids),
         gitObserver: {
@@ -135,6 +144,11 @@ export class PiAgentHarness {
         },
         timeout: timeoutMs / 1000,
         completionGraceMs: options.completion_grace_ms ?? 250,
+        stallTimeoutSeconds: options.stall_timeout_seconds,
+        maxRestarts: options.max_restarts,
+        progressObserver(event) {
+          progress.push(event);
+        },
       },
     );
     const state = this.runtime.getRunState(started.ids.run_id);
@@ -148,6 +162,7 @@ export class PiAgentHarness {
       git_events: gitEvents,
       git_metrics: gitMetrics,
       observations,
+      progress,
     };
   }
 

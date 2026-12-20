@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
@@ -41,7 +41,7 @@ function createRepoWithBareOrigin(): { bareDir: string; repoDir: string; cleanup
 }
 
 describe("worktree finalization and cleanup hooks", () => {
-  test("push_or_drop pushes clean unpushed commits to targetBranch and removes worktree", () => {
+  test("push_or_preserve pushes clean unpushed commits to targetBranch and removes worktree", () => {
     const env = createRepoWithBareOrigin();
     const events: GitOpsEvent[] = [];
     try {
@@ -55,7 +55,7 @@ describe("worktree finalization and cleanup hooks", () => {
       const newHead = git(["rev-parse", "HEAD"], wt.path);
 
       const res = wt.finalize({
-        policy: "push_or_drop",
+        policy: "push_or_preserve",
         targetBranch: "feat/pr-branch",
         reason: "agent_completed",
       });
@@ -73,7 +73,7 @@ describe("worktree finalization and cleanup hooks", () => {
     }
   });
 
-  test("push_or_drop explicitly drops dirty uncommitted files and cleans up worktree", () => {
+  test("push_or_preserve retains dirty tracked and untracked files in a durable worktree", () => {
     const env = createRepoWithBareOrigin();
     const events: GitOpsEvent[] = [];
     try {
@@ -84,23 +84,26 @@ describe("worktree finalization and cleanup hooks", () => {
       writeFileSync(path.join(wt.path, "feature.txt"), "dirty uncommitted\n");
 
       const res = wt.finalize({
-        policy: "push_or_drop",
+        policy: "push_or_preserve",
         targetBranch: "feat/pr-branch",
         reason: "agent_completed",
       });
 
-      assert.equal(res.disposition, "dropped");
+      assert.equal(res.disposition, "preserved");
       assert.equal(res.dirty_files.length, 2);
-      assert.equal(res.removed, true);
-      assert.equal(existsSync(wt.path), false);
-      assert.ok(events.some((e) => e.event === "git.worktree.changes_dropped"));
-      assert.ok(events.some((e) => e.event === "git.worktree.removed"));
+      assert.equal(res.removed, false);
+      assert.ok(res.recovery_path?.startsWith(path.join(realpathSync(env.repoDir), ".merge-god", "recovery")));
+      assert.equal(readFileSync(path.join(res.recovery_path!, "feature.txt"), "utf8"), "dirty uncommitted\n");
+      assert.equal(readFileSync(path.join(res.recovery_path!, "untracked.tmp"), "utf8"), "scratch\n");
+      assert.equal(git(["rev-parse", "--is-inside-work-tree"], res.recovery_path!), "true");
+      assert.ok(events.some((e) => e.event === "git.worktree.changes_preserved"));
+      assert.ok(!events.some((e) => e.event === "git.worktree.removed"));
     } finally {
       env.cleanup();
     }
   });
 
-  test("drop policy discards unpushed commits when agent fails and removes worktree", () => {
+  test("preserve policy retains unpushed commits when an agent fails without mutating origin", () => {
     const env = createRepoWithBareOrigin();
     try {
       const ops = new GitOps(env.repoDir);
@@ -112,19 +115,65 @@ describe("worktree finalization and cleanup hooks", () => {
       git(["commit", "-m", "wip: broken"], wt.path);
 
       const res = wt.finalize({
-        policy: "drop",
+        policy: "preserve",
         targetBranch: "feat/pr-branch",
         reason: "agent_failed_or_aborted",
       });
 
-      assert.equal(res.disposition, "dropped");
+      assert.equal(res.disposition, "preserved");
       assert.equal(res.unpushed_commits, 1);
-      assert.equal(res.removed, true);
-      assert.equal(existsSync(wt.path), false);
+      assert.equal(res.removed, false);
+      assert.equal(readFileSync(path.join(res.recovery_path!, "feature.txt"), "utf8"), "broken commit\n");
       assert.equal(git(["rev-parse", "refs/heads/feat/pr-branch"], env.bareDir), beforeOriginSha);
-      // Idempotent second call
-      const second = wt.finalize({ policy: "drop" });
-      assert.equal(second.disposition, "dropped");
+      const second = wt.finalize({ policy: "preserve" });
+      assert.deepEqual(second, res);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  test("resumes preserved work only for the same PR branch and fetched head", () => {
+    const env = createRepoWithBareOrigin();
+    try {
+      const ops = new GitOps(env.repoDir);
+      const wt = ops.createDetachedWorktree("origin/feat/pr-branch", "feat/pr-branch");
+      writeFileSync(path.join(wt.path, "feature.txt"), "unfinished review fix\n");
+      const saved = wt.finalize({ policy: "preserve" });
+      const resumed = ops.createDetachedWorktree("origin/feat/pr-branch", "feat/pr-branch");
+      assert.equal(resumed.path, saved.recovery_path);
+      assert.equal(resumed.recovered, true);
+      assert.equal(readFileSync(path.join(resumed.path, "feature.txt"), "utf8"), "unfinished review fix\n");
+      const savedAgain = resumed.finalize({ policy: "preserve" });
+      assert.equal(savedAgain.recovery_path, saved.recovery_path);
+      const other = ops.createDetachedWorktree("origin/feat/pr-branch", "other-branch");
+      assert.equal(other.recovered, false);
+      other.cleanup();
+      const advanced = ops.createDetachedWorktree("main", "feat/pr-branch");
+      assert.equal(advanced.recovered, false);
+      advanced.cleanup();
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  test("a rejected push preserves both the commit and worktree for recovery", () => {
+    const env = createRepoWithBareOrigin();
+    try {
+      const wt = new GitOps(env.repoDir).createDetachedWorktree("origin/feat/pr-branch");
+      writeFileSync(path.join(wt.path, "feature.txt"), "agent change\n");
+      git(["commit", "-am", "fix: agent change"], wt.path);
+      const agentHead = git(["rev-parse", "HEAD"], wt.path);
+      git(["checkout", "feat/pr-branch"], env.repoDir);
+      writeFileSync(path.join(env.repoDir, "feature.txt"), "concurrent remote change\n");
+      git(["commit", "-am", "fix: remote change"], env.repoDir);
+      git(["push", "origin", "feat/pr-branch"], env.repoDir);
+      const remoteHead = git(["rev-parse", "HEAD"], env.repoDir);
+      const result = wt.finalize({ policy: "push_or_preserve", targetBranch: "feat/pr-branch" });
+      assert.equal(result.disposition, "preserved");
+      assert.ok(result.push_error);
+      assert.equal(git(["rev-parse", "HEAD"], result.recovery_path!), agentHead);
+      assert.equal(git(["rev-parse", "refs/heads/feat/pr-branch"], env.bareDir), remoteHead);
+      assert.equal(readFileSync(path.join(result.recovery_path!, "feature.txt"), "utf8"), "agent change\n");
     } finally {
       env.cleanup();
     }

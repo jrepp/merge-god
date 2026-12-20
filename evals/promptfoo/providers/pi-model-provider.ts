@@ -46,11 +46,12 @@ function resolveApiKey(rawKey: string | undefined): string {
 export default class PiModelProvider implements ApiProvider {
   private readonly providerName: string;
   private readonly modelId: string;
-  private readonly label: string;
+  readonly label: string;
   private readonly dryRun: boolean;
   private readonly modelsJsonPath: string;
   private readonly baseUrlOverride?: string;
   private readonly apiKeyOverride?: string;
+  private readonly maxTokens: number;
 
   constructor(options: ProviderOptions) {
     const cfg = (options.config ?? {}) as Record<string, unknown>;
@@ -58,6 +59,8 @@ export default class PiModelProvider implements ApiProvider {
     this.modelId = typeof cfg["model"] === "string" ? cfg["model"].trim() : "default";
     this.label = options.label || `${this.providerName}/${this.modelId}`;
     this.dryRun = cfg["dryRun"] === true;
+    this.maxTokens = typeof cfg["maxTokens"] === "number" && Number.isFinite(cfg["maxTokens"])
+      ? Math.max(128, Math.min(4096, Math.floor(cfg["maxTokens"]))) : 1024;
     this.modelsJsonPath = resolveModelsJsonPath(
       typeof cfg["modelsJsonPath"] === "string" ? cfg["modelsJsonPath"] : undefined,
     );
@@ -118,7 +121,7 @@ export default class PiModelProvider implements ApiProvider {
         body: JSON.stringify({
           model: this.modelId,
           temperature: 0.1,
-          max_tokens: 1024,
+          max_tokens: this.maxTokens,
           messages: [
             {
               role: "system",
@@ -136,22 +139,21 @@ export default class PiModelProvider implements ApiProvider {
         return { error: `HTTP ${resp.status}: ${bodyText.slice(0, 240)}` };
       }
       const data = JSON.parse(bodyText) as {
-        choices?: Array<{ message?: { content?: string; reasoning_content?: string } }>;
+        choices?: Array<{ finish_reason?: string; message?: { content?: string; reasoning_content?: string } }>;
         usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
       };
       const msg = data.choices?.[0]?.message;
-      const output = (msg?.content || msg?.reasoning_content || "").trim();
+      const output = (msg?.content ?? "").trim();
       const usage = data.usage;
-      return {
-        output,
-        tokenUsage: usage
-          ? {
-              total: usage.total_tokens ?? (usage.prompt_tokens ?? 0) + (usage.completion_tokens ?? 0),
-              prompt: usage.prompt_tokens ?? 0,
-              completion: usage.completion_tokens ?? 0,
-            }
-          : undefined,
-      };
+      const tokenUsage = usage ? {
+        total: usage.total_tokens ?? (usage.prompt_tokens ?? 0) + (usage.completion_tokens ?? 0),
+        prompt: usage.prompt_tokens ?? 0, completion: usage.completion_tokens ?? 0,
+      } : undefined;
+      if (!output || data.choices?.[0]?.finish_reason === "length") {
+        return { error: !output ? "Provider returned no final answer; reasoning-only output is not completion evidence."
+          : "Provider exhausted its output budget; truncated text is not a completed evaluation answer.", tokenUsage };
+      }
+      return { output, tokenUsage };
     } catch (err) {
       return { error: err instanceof Error ? err.message : String(err) };
     }

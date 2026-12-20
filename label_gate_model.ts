@@ -31,6 +31,7 @@ function isIgnoredMergeGodLabel(label: string): boolean {
     normalized === "merge processing" ||
     normalized === "merge embarked" ||
     normalized === "merge blocked" ||
+    normalized === "merge changes requested" ||
     normalized === "merge failed" ||
     normalized === "merge complete";
 }
